@@ -89,16 +89,25 @@ jobs:
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Prepare updater config args
+      - name: Prepare updater and bundle config args
         id: tauri_args
         shell: bash
         env:
           HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          RUNNER_OS_NAME: ${{ runner.os }}
         run: |
-          if [ "$HAS_SIGNING_KEY" = "true" ]; then
-            echo "args=--bundles ${{ matrix.bundles }}" >> "$GITHUB_OUTPUT"
+          if [ "$RUNNER_OS_NAME" = "Windows" ]; then
+            if [ "$HAS_SIGNING_KEY" = "true" ]; then
+              echo 'args=--bundles ${{ matrix.bundles }} --config {"bundle":{"resources":{}}}' >> "$GITHUB_OUTPUT"
+            else
+              echo 'args=--bundles ${{ matrix.bundles }} --config {"bundle":{"createUpdaterArtifacts":false,"resources":{}}}' >> "$GITHUB_OUTPUT"
+            fi
           else
-            echo "args=--bundles ${{ matrix.bundles }} --config {\"bundle\":{\"createUpdaterArtifacts\":false}}" >> "$GITHUB_OUTPUT"
+            if [ "$HAS_SIGNING_KEY" = "true" ]; then
+              echo "args=--bundles ${{ matrix.bundles }}" >> "$GITHUB_OUTPUT"
+            else
+              echo 'args=--bundles ${{ matrix.bundles }} --config {"bundle":{"createUpdaterArtifacts":false}}' >> "$GITHUB_OUTPUT"
+            fi
           fi
 
       - name: Build and upload Tauri release bundles
