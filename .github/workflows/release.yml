@@ -23,7 +23,7 @@ jobs:
         include:
           - os: windows-latest
             bundles: nsis
-          - os: macos-latest
+          - os: macos-15-intel
             bundles: dmg,app
           - os: ubuntu-latest
             bundles: deb,appimage
@@ -89,25 +89,22 @@ jobs:
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Prepare updater and bundle config args
+      - name: Strip missing local ML DLLs from Windows bundle config
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo '{"$schema":"https://schema.tauri.app/config/2","bundle":{"resources":[]}}' > src-tauri/tauri.windows.conf.json
+
+      - name: Prepare updater config args
         id: tauri_args
         shell: bash
         env:
           HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
-          RUNNER_OS_NAME: ${{ runner.os }}
         run: |
-          if [ "$RUNNER_OS_NAME" = "Windows" ]; then
-            if [ "$HAS_SIGNING_KEY" = "true" ]; then
-              echo 'args=--bundles ${{ matrix.bundles }} --config {"bundle":{"resources":{}}}' >> "$GITHUB_OUTPUT"
-            else
-              echo 'args=--bundles ${{ matrix.bundles }} --config {"bundle":{"createUpdaterArtifacts":false,"resources":{}}}' >> "$GITHUB_OUTPUT"
-            fi
+          if [ "$HAS_SIGNING_KEY" = "true" ]; then
+            echo "args=--bundles ${{ matrix.bundles }}" >> "$GITHUB_OUTPUT"
           else
-            if [ "$HAS_SIGNING_KEY" = "true" ]; then
-              echo "args=--bundles ${{ matrix.bundles }}" >> "$GITHUB_OUTPUT"
-            else
-              echo 'args=--bundles ${{ matrix.bundles }} --config {"bundle":{"createUpdaterArtifacts":false}}' >> "$GITHUB_OUTPUT"
-            fi
+            echo 'args=--bundles ${{ matrix.bundles }} --config {"bundle":{"createUpdaterArtifacts":false}}' >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build and upload Tauri release bundles
