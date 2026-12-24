@@ -66,8 +66,10 @@ export function formValuesToPatch(values: SettingsFormValues): SettingsPatch {
       ? values.local_whisper_beam_size
       : (current?.local_whisper_beam_size ?? values.local_whisper_beam_size),
     text_rewrite_provider: values.text_rewrite_provider,
+    openai_rewrite_model: values.openai_rewrite_model,
     local_llm_model: values.local_llm_model,
     local_llm_use_gpu: values.local_llm_use_gpu,
+    local_llm_n_cpu_moe: values.local_llm_n_cpu_moe,
     ai_rewrite_skill:
       values.ai_rewrite_skill.length > 0 ? values.ai_rewrite_skill : null,
     whisper_prompt_prefix: values.whisper_prompt_prefix,
@@ -125,8 +127,10 @@ function settingsChanged(values: SettingsFormValues, current: AppSettings): bool
     patch.local_whisper_use_gpu !== current.local_whisper_use_gpu ||
     patch.local_whisper_beam_size !== current.local_whisper_beam_size ||
     patch.text_rewrite_provider !== current.text_rewrite_provider ||
+    patch.openai_rewrite_model !== (current.openai_rewrite_model ?? "gpt-4.1-mini") ||
     patch.local_llm_model !== current.local_llm_model ||
     patch.local_llm_use_gpu !== current.local_llm_use_gpu ||
+    patch.local_llm_n_cpu_moe !== (current.local_llm_n_cpu_moe ?? 40) ||
     patch.ai_rewrite_skill !== current.ai_rewrite_skill ||
     patch.whisper_prompt_prefix !== current.whisper_prompt_prefix ||
     patch.audio_preprocess_enabled !== current.audio_preprocess_enabled ||

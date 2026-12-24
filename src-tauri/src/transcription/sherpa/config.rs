@@ -84,6 +84,12 @@ pub fn build_offline_config(
                 hotwords: None,
             };
         }
+        SherpaOnnxLayout::StreamingZipformerEn2023 | SherpaOnnxLayout::StreamingZipformerRu2024 => {
+            return Err(
+                "sherpa streaming zipformer models use the online recognizer, not offline config"
+                    .into(),
+            );
+        }
     }
 
     Ok(config)

@@ -28,12 +28,12 @@ pub const APPROX_RUNTIME_MB: u32 = 100;
 const GITHUB_RELEASE_BASE: &str = "https://github.com/WtekSupport/veyro/releases/download";
 const PROBE_DLL: &str = "torch_cpu.dll";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 struct RuntimeManifest {
     files: Vec<RuntimeManifestEntry>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 struct RuntimeManifestEntry {
     name: String,
     sha256: String,

@@ -1,5 +1,6 @@
 import { syncSettingsTabUi } from "./components/settings";
 import { patchLiveStatusUi } from "./components/status";
+import { setStatusQuickSettingsOpen } from "./components/status-quick-settings";
 
 import type {
   ActivityLogEntry,
@@ -155,9 +156,7 @@ export function setToolsPanelOpen(open: boolean): void {
     return;
   }
   if (open) {
-    void import("./components/status-quick-settings").then((module) => {
-      module.setStatusQuickSettingsOpen(false);
-    });
+    setStatusQuickSettingsOpen(false);
   }
   patchState({ toolsPanelOpen: open });
 }

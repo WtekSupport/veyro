@@ -4,7 +4,7 @@ use tracing::warn;
 
 use crate::error::AudioError;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct AudioDeviceInfo {
     pub id: String,
     pub name: String,

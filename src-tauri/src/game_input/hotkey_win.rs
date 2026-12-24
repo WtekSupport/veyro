@@ -477,10 +477,9 @@ fn poll_thread_main(stop: Arc<AtomicBool>, app: AppHandle) {
             continue;
         }
 
-        // Hold-to-talk must use hook down/up edges only. While the hook is running, polling
-        // GetAsyncKeyState in parallel produces brief "not pressed" glitches during a physical
-        // hold and retriggers press/release in a loop.
-        if runtime_ptt_hold() {
+        // While the low-level hook is active, PTT must come from hook edges only. Parallel
+        // GetAsyncKeyState polling causes spurious press/release for both hold and toggle modes.
+        if runtime_ptt_hold() || crate::game_input::hook_active() {
             thread::sleep(POLL_INTERVAL);
             continue;
         }

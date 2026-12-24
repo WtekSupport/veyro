@@ -10,7 +10,7 @@ use crate::settings::data_storage::default_data_storage_root;
 
 const PROFILES_FILE: &str = "speech-speaker-profiles.json";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeakerProfileSummary {
     pub id: String,
@@ -21,7 +21,7 @@ pub struct SpeakerProfileSummary {
     pub updated_at_ms: u64,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize, specta::Type)]
 struct ProfileDisk {
     profiles: Vec<SpeakerProfileSummary>,
 }

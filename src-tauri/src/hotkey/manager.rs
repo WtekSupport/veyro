@@ -7,8 +7,6 @@ use tracing::{info, warn};
 
 use crate::app::activity_log::ActivityLevel;
 use crate::app::context::AppContext;
-use crate::app::controller::HotkeyPlan;
-use crate::app::events::emit_listening_stopped;
 use crate::app::state::AppState;
 use crate::audio::segment::AudioSegment;
 use crate::audio::feedback;
@@ -17,6 +15,7 @@ use crate::game_input::{self, HotkeyInstallConfig};
 use crate::i18n::{self, state_label};
 use crate::settings::UiLocale;
 use crate::hotkey::normalize::normalize_hotkey;
+use crate::hotkey::ptt_dispatch::{handle_ptt_edge, PttAction, PttEdge};
 use crate::hotkey::ptt_mode::press_to_toggle;
 
 pub struct HotkeyManager;
@@ -205,6 +204,53 @@ fn log_ptt_trace(app: &AppHandle, trace: &'static str, detail: &str) {
     }
 }
 
+const STREAM_ACTIVE_WAIT_ATTEMPTS: u32 = 5;
+const STREAM_ACTIVE_WAIT_MS: u64 = 50;
+const STREAM_ACTIVE_WAIT_ATTEMPTS_SHERPA: u32 = 40;
+
+fn wait_for_input_stream(ctx: &AppContext, settings: &crate::settings::AppSettings) -> bool {
+    let attempts = if crate::settings::should_use_streaming_stt(settings) {
+        STREAM_ACTIVE_WAIT_ATTEMPTS_SHERPA
+    } else {
+        STREAM_ACTIVE_WAIT_ATTEMPTS
+    };
+    for _ in 0..attempts {
+        if ctx
+            .audio
+            .lock()
+            .ok()
+            .is_some_and(|audio| audio.is_input_stream_active())
+        {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(STREAM_ACTIVE_WAIT_MS));
+    }
+    false
+}
+
+fn finish_ptt_press_with_retry(ctx: &AppContext, app: &AppHandle) -> Option<UiLocale> {
+    const ATTEMPTS: u32 = 150;
+    for attempt in 0..ATTEMPTS {
+        match ctx.controller.try_lock() {
+            Ok(mut controller) => {
+                return match controller.finish_ptt_press(app) {
+                    Ok(locale) => Some(locale),
+                    Err(error) => {
+                        warn!("hotkey ptt state failed: {error}");
+                        None
+                    }
+                };
+            }
+            Err(_) if attempt + 1 == ATTEMPTS => {
+                warn!("finish_ptt_press: controller busy after {}ms", ATTEMPTS * 10);
+                return None;
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    None
+}
+
 fn hotkey_conflicts_with_ide(normalized: &str) -> bool {
     matches!(
         normalized.to_ascii_lowercase().as_str(),
@@ -215,6 +261,7 @@ fn hotkey_conflicts_with_ide(normalized: &str) -> bool {
 pub(crate) fn spawn_ptt_press(app: AppHandle, ctx: Arc<AppContext>) {
     log_ptt_trace(&app, "spawn_ptt_press", "worker started");
     std::thread::spawn(move || {
+        ctx.recover_stale_capture_gate(&app);
         let allowed = ctx.controller.lock().ok().is_some_and(|controller| {
             matches!(controller.status().state, AppState::Ready)
                 || matches!(
@@ -224,10 +271,7 @@ pub(crate) fn spawn_ptt_press(app: AppHandle, ctx: Arc<AppContext>) {
         });
         if !allowed {
             log_ptt_trace(&app, "spawn_ptt_press", "aborted (capture no longer allowed)");
-            let _ = ctx.controller.lock().map(|mut c| c.reset_ptt_active());
-            crate::game_input::reset_toggle_capture();
-            #[cfg(windows)]
-            crate::game_input::hotkey_win::reset_ptt_key_state();
+            ctx.reset_ptt_capture_session(Some(&app));
             return;
         }
 
@@ -243,7 +287,9 @@ pub(crate) fn spawn_ptt_press(app: AppHandle, ctx: Arc<AppContext>) {
             .as_ref()
             .is_some_and(|s| s.suppress_ptt_toasts());
         if let Some(ref settings) = settings {
-            ctx.spawn_local_stt_load_in_background(settings);
+            if !crate::settings::should_use_streaming_stt(settings) {
+                ctx.spawn_local_stt_load_in_background(settings);
+            }
         }
 
         let _ptt_guard = ctx.ptt_lock.lock().ok();
@@ -265,14 +311,33 @@ pub(crate) fn spawn_ptt_press(app: AppHandle, ctx: Arc<AppContext>) {
                     &[("error", &error.to_string())],
                 ),
             );
-            let _ = ctx.controller.lock().map(|mut c| {
-                c.reset_ptt_active();
-            });
-            crate::game_input::reset_toggle_capture();
-            #[cfg(windows)]
-            crate::game_input::hotkey_win::reset_ptt_key_state();
+            ctx.reset_ptt_capture_session(Some(&app));
             return;
         }
+
+        let stream_wait_settings = settings
+            .clone()
+            .unwrap_or_default();
+        if !wait_for_input_stream(&ctx, &stream_wait_settings) {
+            log_ptt_trace(&app, "spawn_ptt_press", "input stream still inactive after wait");
+            ctx.ptt_postprocess.reset();
+            if let Ok(mut audio) = ctx.audio.lock() {
+                let _ = audio.begin_ptt_release();
+            }
+            let locale = app_locale(&app);
+            crate::notify::notify(
+                &app,
+                &i18n::translate(locale, "notify.error_title", &[]),
+                &i18n::translate(
+                    locale,
+                    "notify.capture_start_failed",
+                    &[("error", "microphone stream not ready")],
+                ),
+            );
+            ctx.reset_ptt_capture_session(Some(&app));
+            return;
+        }
+
         if matches!(
             crate::game_input::toggle_capture_state(),
             crate::game_input::ToggleCapture::Starting
@@ -280,25 +345,20 @@ pub(crate) fn spawn_ptt_press(app: AppHandle, ctx: Arc<AppContext>) {
             crate::game_input::confirm_toggle_start();
         }
         feedback::play_ptt_start();
-        let locale = {
-            match ctx.controller.lock() {
-                Ok(mut controller) => match controller.finish_ptt_press(&app) {
-                    Ok(locale) => Some(locale),
-                    Err(error) => {
-                        warn!("hotkey ptt state failed: {error}");
-                        crate::game_input::reset_toggle_capture();
-                        None
-                    }
-                },
-                Err(_) => {
-                    crate::game_input::reset_toggle_capture();
-                    None
-                }
-            }
-        };
+        let locale = finish_ptt_press_with_retry(&ctx, &app);
+        if locale.is_none() {
+            ctx.reset_ptt_capture_session(Some(&app));
+        }
         drop(_ptt_guard);
         log_ptt_trace(&app, "spawn_ptt_press", "worker finished (lock released)");
         if let Some(locale) = locale {
+            if let Some(ref settings) = settings {
+                if crate::settings::should_use_streaming_stt(settings) {
+                    let session_id = ctx.dictation_session.current_id();
+                    ctx.streaming_stt.try_start(settings, session_id);
+                    ctx.sync_streaming_audio_tap();
+                }
+            }
             crate::game_input::overlay::router::on_listening_started(&app, recording_indicator);
             if !suppress_ptt_toasts {
                 crate::notify::notify(
@@ -320,7 +380,7 @@ fn finish_ptt_release_on_controller_once(
     let Ok(mut controller) = ctx.controller.try_lock() else {
         return false;
     };
-    let _ = controller.begin_toggle_stop();
+    let _ = controller.clear_ptt_active_flag();
     if let Err(error) = controller.finish_ptt_release(app, speech_queued) {
         warn!("hotkey ptt release state failed: {error}");
     }
@@ -456,100 +516,73 @@ pub(crate) fn spawn_ptt_release(
     });
 }
 
-pub fn dispatch_ptt_pressed(app: &AppHandle) {
-    log_ptt_trace(app, "dispatch_pressed", "enter");
-
+fn notify_hotkey_ignored(app: &AppHandle, ptt_not_ready: bool, state: AppState) {
     let Some(ctx) = app.try_state::<Arc<AppContext>>() else {
         return;
     };
-    let ctx = ctx.inner();
-
-    use crate::game_input::ToggleCapture;
-
-    if matches!(
-        crate::game_input::toggle_capture_state(),
-        ToggleCapture::Starting | ToggleCapture::Active
-    ) {
-        let toggle_ptt = ctx.controller.lock().ok().is_some_and(|controller| {
-            controller.settings().push_to_talk && press_to_toggle(controller.settings())
-        });
-        if toggle_ptt {
-            log_ptt_trace(app, "dispatch_pressed", "route toggle_stop (capture active)");
-            dispatch_ptt_toggle_stop(app);
-            return;
-        }
-        crate::game_input::reset_toggle_capture();
-    }
-
-    if crate::game_input::toggle_capture_state() == ToggleCapture::Stopping {
-        if ctx.controller.lock().ok().is_some_and(|controller| {
-            controller.status().state == AppState::Listening
-                || controller.status().state == AppState::Processing
-        }) {
-            warn!("toggle PTT stop retry while capture still active");
-            log_ptt_trace(app, "dispatch_pressed", "retry stop after stuck stopping");
-            crate::game_input::reset_toggle_capture();
-        } else {
-            log_ptt_trace(app, "dispatch_pressed", "ignored while stopping");
-            return;
-        }
-    }
-
-    if ctx.controller.lock().ok().is_some_and(|controller| {
-        controller.settings().push_to_talk
-            && press_to_toggle(controller.settings())
-            && controller.status().state == AppState::Listening
-    }) {
-        log_ptt_trace(app, "dispatch_pressed", "route toggle_stop (listening)");
-        dispatch_ptt_toggle_stop(app);
+    let Ok(controller) = ctx.inner().controller.lock() else {
         return;
-    }
+    };
+    let locale = controller.settings().ui_locale;
+    let message = if ptt_not_ready {
+        i18n::translate(
+            locale,
+            "notify.not_ready",
+            &[("state", &state_label(locale, state))],
+        )
+    } else {
+        i18n::translate(locale, "notify.hotkey_ignored", &[])
+    };
+    drop(controller);
+    crate::notify::notify(
+        app,
+        &i18n::translate(locale, "app.title", &[]),
+        &message,
+    );
+}
 
-    let plan = ctx.controller.lock().ok().and_then(|mut controller| {
-        match controller.plan_hotkey_pressed() {
-            Ok(HotkeyPlan::None) => Some(HotkeyPlan::None),
-            Ok(plan) => {
-                info!(ptt_trace = "dispatch_pressed", ?plan, "hotkey plan");
-                Some(plan)
-            }
-            Err(error) => {
-                let locale = app_locale(app);
-                crate::notify::notify(
-                    app,
-                    &i18n::translate(locale, "notify.error_title", &[]),
-                    &error.to_string(),
-                );
-                None
-            }
+fn execute_ptt_action(app: &AppHandle, action: PttAction) {
+    match action {
+        PttAction::Ignore(reason) => {
+            log_ptt_trace(app, "dispatch", reason);
         }
-    });
-
-    if plan == Some(HotkeyPlan::None) {
-        log_ptt_trace(app, "dispatch_pressed", "plan none (hotkey ignored)");
-        if let Ok(controller) = ctx.controller.lock() {
-            let status = controller.status();
-            let locale = controller.settings().ui_locale;
-            let message = if status.push_to_talk && status.state != AppState::Ready {
-                i18n::translate(
-                    locale,
-                    "notify.not_ready",
-                    &[("state", &state_label(locale, status.state))],
-                )
-            } else {
-                i18n::translate(locale, "notify.hotkey_ignored", &[])
+        PttAction::NotifyIgnored {
+            ptt_not_ready,
+            state,
+        } => {
+            log_ptt_trace(app, "dispatch", "plan none (hotkey ignored)");
+            notify_hotkey_ignored(app, ptt_not_ready, state);
+        }
+        PttAction::SpawnPress => {
+            log_ptt_trace(app, "dispatch", "spawn ptt press");
+            let Some(ctx) = app.try_state::<Arc<AppContext>>().map(|c| c.inner().clone()) else {
+                crate::game_input::reset_ptt_hardware_latch();
+                return;
             };
-            drop(controller);
-            crate::notify::notify(
-                app,
-                &i18n::translate(locale, "app.title", &[]),
-                &message,
-            );
+            spawn_ptt_press(app.clone(), ctx);
         }
-        return;
-    }
-
-    match plan {
-        Some(HotkeyPlan::Toggle(action)) => {
+        PttAction::SpawnRelease => {
+            log_ptt_trace(app, "dispatch", "spawn ptt release");
+            let Some(ctx) = app.try_state::<Arc<AppContext>>().map(|c| c.inner().clone()) else {
+                crate::game_input::reset_ptt_hardware_latch();
+                return;
+            };
+            spawn_ptt_release(app.clone(), ctx, None);
+        }
+        PttAction::SpawnToggleStopWorker => {
+            log_ptt_trace(app, "dispatch", "spawn toggle stop worker");
+            let app = app.clone();
+            std::thread::Builder::new()
+                .name("veyro-ptt-toggle-stop".into())
+                .spawn(move || run_toggle_stop_worker(&app))
+                .map_err(|error| {
+                    warn!("toggle PTT stop worker failed to start: {error}");
+                    crate::game_input::reset_ptt_hardware_latch();
+                })
+                .ok();
+        }
+        PttAction::AudioToggle(action) => {
+            info!(ptt_trace = "dispatch_pressed", ?action, "hotkey audio toggle");
             std::thread::spawn({
                 let app = app.clone();
                 let ctx = app.try_state::<Arc<AppContext>>().map(|c| c.inner().clone());
@@ -569,62 +602,49 @@ pub fn dispatch_ptt_pressed(app: &AppHandle) {
                 }
             });
         }
-        Some(HotkeyPlan::PttPress) => {
-            let (toggle_mode, hold_mode) = ctx.controller.lock().ok().map(|c| {
-                let settings = c.settings();
-                (
-                    settings.push_to_talk && press_to_toggle(settings),
-                    settings.push_to_talk && !press_to_toggle(settings),
-                )
-            }).unwrap_or((false, false));
-            if (toggle_mode || hold_mode) && !crate::game_input::begin_toggle_start() {
-                log_ptt_trace(app, "dispatch_pressed", "begin_toggle_start rejected");
-                let _ = ctx.controller.lock().map(|mut c| c.reset_ptt_active());
-                return;
-            }
-            log_ptt_trace(app, "dispatch_pressed", "spawn ptt press");
-            let Some(ctx) = app.try_state::<Arc<AppContext>>().map(|c| c.inner().clone()) else {
-                if toggle_mode {
-                    crate::game_input::reset_toggle_capture();
-                }
-                return;
-            };
-            spawn_ptt_press(app.clone(), ctx);
-        }
-        Some(HotkeyPlan::PttRelease) => {
-            // Fallback when the controller is Listening but toggle state was not synced yet.
-            if !crate::game_input::begin_toggle_stop() {
-                log_ptt_trace(app, "dispatch_pressed", "ptt release plan but begin_stop rejected");
-                return;
-            }
-            log_ptt_trace(app, "dispatch_pressed", "spawn ptt release (plan release)");
-            let Some(ctx) = app.try_state::<Arc<AppContext>>().map(|c| c.inner().clone()) else {
-                crate::game_input::reset_toggle_capture();
-                return;
-            };
-            spawn_ptt_release(app.clone(), ctx, None);
-        }
-        _ => {}
     }
+}
+
+fn dispatch_ptt_edge(app: &AppHandle, edge: PttEdge) {
+    let Some(ctx) = app.try_state::<Arc<AppContext>>() else {
+        return;
+    };
+    let ctx = ctx.inner();
+
+    let action = ctx.controller.lock().ok().and_then(|mut controller| {
+        match handle_ptt_edge(edge, &mut controller, Some(app)) {
+            Ok(action) => {
+                if edge == PttEdge::Press {
+                    info!(ptt_trace = "dispatch_pressed", ?action, "ptt action");
+                }
+                Some(action)
+            }
+            Err(error) => {
+                let locale = app_locale(app);
+                crate::notify::notify(
+                    app,
+                    &i18n::translate(locale, "notify.error_title", &[]),
+                    &error.to_string(),
+                );
+                None
+            }
+        }
+    });
+
+    let Some(action) = action else {
+        return;
+    };
+    execute_ptt_action(app, action);
+}
+
+pub fn dispatch_ptt_pressed(app: &AppHandle) {
+    log_ptt_trace(app, "dispatch_pressed", "enter");
+    dispatch_ptt_edge(app, PttEdge::Press);
 }
 
 pub fn dispatch_ptt_toggle_stop(app: &AppHandle) {
     info!(ptt_trace = "dispatch_toggle_stop", "gate received");
-
-    if !crate::game_input::begin_toggle_stop() {
-        log_ptt_trace(app, "dispatch_toggle_stop", "begin_toggle_stop rejected");
-        return;
-    }
-
-    let app = app.clone();
-    std::thread::Builder::new()
-        .name("veyro-ptt-toggle-stop".into())
-        .spawn(move || run_toggle_stop_worker(&app))
-        .map_err(|error| {
-            warn!("toggle PTT stop worker failed to start: {error}");
-            crate::game_input::reset_toggle_capture();
-        })
-        .ok();
+    dispatch_ptt_edge(app, PttEdge::ToggleStop);
 }
 
 fn run_toggle_stop_worker(app: &AppHandle) {
@@ -643,9 +663,6 @@ fn run_toggle_stop_worker(app: &AppHandle) {
         serde_json::json!({}),
     );
 
-    emit_listening_stopped(app);
-    crate::game_input::overlay::router::on_listening_stopped(app);
-
     #[cfg(windows)]
     crate::game_input::hotkey_win::reset_ptt_key_state();
 
@@ -656,25 +673,7 @@ fn run_toggle_stop_worker(app: &AppHandle) {
 
 pub fn dispatch_ptt_released(app: &AppHandle) {
     log_ptt_trace(app, "dispatch_released", "enter");
-
-    let Some(ctx) = app.try_state::<Arc<AppContext>>() else {
-        return;
-    };
-    let ctx = ctx.inner();
-
-    let plan = ctx
-        .controller
-        .lock()
-        .ok()
-        .and_then(|mut controller| controller.plan_hotkey_released().ok());
-
-    if matches!(plan, Some(HotkeyPlan::PttRelease)) {
-        crate::game_input::overlay::router::on_listening_stopped(app);
-        let Some(ctx) = app.try_state::<Arc<AppContext>>().map(|c| c.inner().clone()) else {
-            return;
-        };
-        spawn_ptt_release(app.clone(), ctx, None);
-    }
+    dispatch_ptt_edge(app, PttEdge::Release);
 }
 
 pub fn handle_shortcut_event(app: &AppHandle, pressed: bool, released: bool) {

@@ -28,12 +28,17 @@ pub struct TrayIconSet {
     pub ai_deleting_dim: Image<'static>,
 }
 
+fn base_tray_icon(app: &AppHandle) -> Image<'static> {
+    if let Some(icon) = app.default_window_icon() {
+        return owned_icon(icon);
+    }
+    tracing::warn!("default window icon missing; using solid tray fallback");
+    Image::new_owned(vec![90, 210, 90, 255].repeat(32 * 32), 32, 32)
+}
+
 impl TrayIconSet {
     pub fn from_app(app: &AppHandle) -> Self {
-        let base = owned_icon(
-            app.default_window_icon()
-                .expect("default window icon"),
-        );
+        let base = base_tray_icon(app);
         Self {
             initializing: recolor_icon(&base, [110, 110, 110]),
             idle: recolor_icon(&base, [130, 130, 130]),

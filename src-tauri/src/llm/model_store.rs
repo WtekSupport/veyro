@@ -20,20 +20,24 @@ const DOWNLOAD_MAX_ATTEMPTS: u32 = 5;
 const DOWNLOAD_RETRY_DELAY: Duration = Duration::from_secs(5);
 const GGUF_FILE_MAGIC: [u8; 4] = [0x47, 0x47, 0x55, 0x46];
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, specta::Type)]
 pub struct DownloadProgress {
     pub downloaded: u64,
     pub total: Option<u64>,
     pub percent: Option<f32>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, specta::Type)]
 pub struct LlmModelInfo {
     pub kind: LlmModelKind,
     pub path: String,
     pub exists: bool,
     pub size_mb: u32,
     pub selected: bool,
+    pub settings_name_i18n_key: String,
+    pub plate_i18n_key: String,
+    /// When true, `local_llm_n_cpu_moe` applies at load (MoE expert tensors on CPU).
+    pub uses_moe_cpu_layer_offload: bool,
 }
 
 impl DownloadProgress {
@@ -75,6 +79,33 @@ pub fn selected_model_exists(settings: &AppSettings) -> bool {
         .is_some_and(|path| model_exists(&path))
 }
 
+fn is_gpt_oss_gguf_file_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".gguf") && lower.contains("gpt-oss")
+}
+
+/// True when the canonical gpt-oss file or any `*gpt-oss*.gguf` exists in the models directory.
+pub fn gpt_oss_gguf_on_disk(settings: &AppSettings) -> bool {
+    if model_path_for(settings, LlmModelKind::GptOss20b)
+        .ok()
+        .is_some_and(|path| model_exists(&path))
+    {
+        return true;
+    }
+    let Ok(dir) = resolve_models_dir(settings) else {
+        return false;
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(is_gpt_oss_gguf_file_name)
+    })
+}
+
 pub fn ai_rewrite_available_with_key(settings: &AppSettings, has_api_key: bool) -> bool {
     match settings.text_rewrite_provider {
         TextRewriteProvider::Openai => has_api_key,
@@ -92,11 +123,14 @@ pub fn needs_local_whisper(settings: &AppSettings) -> bool {
     settings.transcription_provider == "local" && cfg!(feature = "local-whisper")
 }
 
-pub fn needs_local_llm(settings: &AppSettings) -> bool {
+pub fn local_llm_rewrite_configured(settings: &AppSettings) -> bool {
     settings.text_processing_mode.uses_ai()
         && matches!(settings.text_rewrite_provider, TextRewriteProvider::Local)
         && cfg!(feature = "local-llm")
-        && selected_model_exists(settings)
+}
+
+pub fn needs_local_llm(settings: &AppSettings) -> bool {
+    local_llm_rewrite_configured(settings) && selected_model_exists(settings)
 }
 
 pub fn list_models(settings: &AppSettings) -> Result<Vec<LlmModelInfo>, ConfigError> {
@@ -112,6 +146,9 @@ pub fn list_models(settings: &AppSettings) -> Result<Vec<LlmModelInfo>, ConfigEr
                 exists: model_exists(&path),
                 size_mb: kind.approx_size_mb(),
                 selected: kind == selected,
+                settings_name_i18n_key: kind.settings_name_i18n_key().to_string(),
+                plate_i18n_key: kind.plate_i18n_key().to_string(),
+                uses_moe_cpu_layer_offload: kind.uses_moe_cpu_layer_offload(),
             })
         })
         .collect()
@@ -322,6 +359,14 @@ mod tests {
         assert!(LlmModelKind::Gec08B
             .download_url()
             .ends_with("Qwen3.5-0.8B-GEC-KAZ-RUS-ENG.Q4_0.gguf"));
+        assert_eq!(
+            LlmModelKind::Qwen36_35bA3b.download_url(),
+            "https://huggingface.co/bartowski/Qwen_Qwen3.6-35B-A3B-GGUF/resolve/main/Qwen3.6-35B-A3B-Q4_K_M.gguf"
+        );
+        assert_eq!(
+            LlmModelKind::GptOss20b.download_url(),
+            "https://huggingface.co/bartowski/openai_gpt-oss-20b-GGUF/resolve/main/openai_gpt-oss-20b-Q4_K_M.gguf"
+        );
     }
 
     #[test]
@@ -368,6 +413,12 @@ mod tests {
         settings.text_processing_mode = TextProcessingMode::Optimization;
         settings.text_rewrite_provider = TextRewriteProvider::Openai;
         assert!(!needs_local_llm(&settings));
+    }
+
+    #[test]
+    fn gpt_oss_gguf_file_name_detection() {
+        assert!(super::is_gpt_oss_gguf_file_name("openai_gpt-oss-20b-Q4_K_M.gguf"));
+        assert!(!super::is_gpt_oss_gguf_file_name("qwen2.5-7b-Q4_K_M.gguf"));
     }
 
     #[test]

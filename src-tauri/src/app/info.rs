@@ -8,7 +8,7 @@ include!(concat!(env!("OUT_DIR"), "/app_version.rs"));
 const THIRD_PARTY_LICENSES_JSON: &str =
     include_str!("../../resources/legal/third-party-licenses.json");
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 pub struct AppInfo {
     pub version_display: String,
     pub version_semver: String,
@@ -17,7 +17,7 @@ pub struct AppInfo {
     pub copyright: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct ThirdPartyLicense {
     pub name: String,
     pub copyright: String,

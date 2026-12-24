@@ -265,6 +265,7 @@ impl AppController {
             AudioAction::Disable => {
                 self.settings.enabled = false;
                 self.push_to_talk_active = false;
+                crate::game_input::reset_ptt_hardware_latch();
                 self.transition(app, AppState::Disabled)?;
                 info!("voice input disabled");
                 crate::notify::notify(
@@ -277,6 +278,8 @@ impl AppController {
             AudioAction::Restart => {
                 self.settings.enabled = true;
                 self.last_error = None;
+                self.push_to_talk_active = false;
+                crate::game_input::reset_ptt_hardware_latch();
                 if self.state == AppState::Disabled
                     || self.state == AppState::Initializing
                     || self.state.can_transition_to(AppState::Ready)
@@ -319,6 +322,28 @@ impl AppController {
             && self.state == AppState::Ready
             && !self.push_to_talk_active
             && !self.is_ptt_pipeline_busy()
+    }
+
+    /// Clears a stale Listening / latch state when no take is actually open (unblocks the hotkey).
+    pub fn recover_stale_listening(&mut self, app: &AppHandle) -> bool {
+        if self.is_ptt_pipeline_busy() {
+            return false;
+        }
+        let toggle = crate::game_input::toggle_capture_state();
+        if self.push_to_talk_active
+            || matches!(
+                toggle,
+                crate::game_input::ToggleCapture::Starting | crate::game_input::ToggleCapture::Active
+            )
+        {
+            return false;
+        }
+        if self.state != AppState::Listening {
+            return false;
+        }
+        emit_listening_stopped(app);
+        let _ = self.recover_to_ready(app);
+        true
     }
 
     pub fn plan_hotkey_pressed(&mut self) -> Result<HotkeyPlan, AppError> {
@@ -368,8 +393,7 @@ impl AppController {
     }
 
     pub fn finish_ptt_press(&mut self, app: &AppHandle) -> Result<UiLocale, AppError> {
-        self.transition(app, AppState::Listening)?;
-        emit_listening_started(app);
+        self.transition_for_ptt_capture(app)?;
         Ok(self.settings.ui_locale)
     }
 
@@ -395,7 +419,8 @@ impl AppController {
         Ok(())
     }
 
-    pub fn begin_toggle_stop(&mut self) -> bool {
+    /// Clears the controller PTT flag after a take ends (does not touch `ToggleCapture`).
+    pub fn clear_ptt_active_flag(&mut self) -> bool {
         if !self.settings().push_to_talk {
             return false;
         }
@@ -427,6 +452,10 @@ impl AppController {
     }
 
     pub fn on_speech_started(&mut self, app: &AppHandle) -> Result<(), AppError> {
+        // PTT uses `finish_ptt_press` for Listening; VAD must not flip UI early (mic noise on gate open).
+        if self.settings().push_to_talk {
+            return Ok(());
+        }
         if self.state == AppState::Ready {
             self.transition(app, AppState::Listening)?;
             emit_listening_started(app);
@@ -453,6 +482,62 @@ impl AppController {
                 self.transition(app, AppState::Injecting)
             }
             _ => self.transition(app, AppState::Injecting),
+        }
+    }
+
+    /// UI for deferred PTT session rewrite (phase-2 LLM after phase-1 inject).
+    pub fn transition_for_ai_postprocess(&mut self, app: &AppHandle) -> Result<(), AppError> {
+        match self.state {
+            AppState::Processing => Ok(()),
+            AppState::Transcribing | AppState::Injecting | AppState::Ready | AppState::Listening => {
+                self.transition(app, AppState::Processing)
+            }
+            _ => self.transition(app, AppState::Processing),
+        }
+    }
+
+    /// Enter capture UI when a PTT press is accepted (may follow an in-flight segment job).
+    pub fn transition_for_ptt_capture(&mut self, app: &AppHandle) -> Result<(), AppError> {
+        if self.state == AppState::Listening {
+            emit_listening_started(app);
+            return Ok(());
+        }
+        if self.state.can_transition_to(AppState::Listening) {
+            self.transition(app, AppState::Listening)?;
+        } else {
+            self.state = AppState::Listening;
+            emit_state_changed(app, &self.status());
+            tray::menu::refresh_tray_menu(app);
+        }
+        emit_listening_started(app);
+        Ok(())
+    }
+
+    /// Move into transcribing for a queued segment without invalid Processing hops.
+    pub fn transition_for_segment_transcription(
+        &mut self,
+        app: &AppHandle,
+    ) -> Result<(), AppError> {
+        match self.state {
+            AppState::Transcribing => Ok(()),
+            AppState::Processing => self.transition(app, AppState::Transcribing),
+            AppState::Listening => {
+                self.transition(app, AppState::Processing)?;
+                self.transition(app, AppState::Transcribing)
+            }
+            AppState::Ready => {
+                self.transition(app, AppState::Processing)?;
+                self.transition(app, AppState::Transcribing)
+            }
+            _ if self.state.can_transition_to(AppState::Transcribing) => {
+                self.transition(app, AppState::Transcribing)
+            }
+            _ => {
+                self.state = AppState::Transcribing;
+                emit_state_changed(app, &self.status());
+                tray::menu::refresh_tray_menu(app);
+                Ok(())
+            }
         }
     }
 
@@ -796,6 +881,75 @@ mod tests {
             .expect("settings update should succeed");
 
         assert!(plan.reload_llm_engine);
+    }
+
+    #[test]
+    fn ptt_dispatch_hold_duplicate_press_keeps_active_latch() {
+        use crate::game_input::ToggleCapture;
+        use crate::hotkey::ptt_dispatch::{handle_ptt_edge, PttAction, PttEdge};
+
+        let _lock = crate::game_input::toggle_test_lock();
+        crate::game_input::reset_toggle_capture();
+        assert!(crate::game_input::begin_toggle_start());
+        crate::game_input::confirm_toggle_start();
+
+        let mut controller = ptt_controller(true);
+        controller.push_to_talk_active = true;
+        controller.state = AppState::Listening;
+
+        assert_eq!(
+            handle_ptt_edge(PttEdge::Press, &mut controller, None).unwrap(),
+            PttAction::Ignore("hold duplicate press")
+        );
+        assert_eq!(
+            crate::game_input::toggle_capture_state(),
+            ToggleCapture::Active
+        );
+        crate::game_input::reset_toggle_capture();
+    }
+
+    #[test]
+    fn ptt_dispatch_toggle_press_while_active_stops() {
+        use crate::game_input::ToggleCapture;
+        use crate::hotkey::ptt_dispatch::{handle_ptt_edge, PttAction, PttEdge};
+
+        let _lock = crate::game_input::toggle_test_lock();
+        crate::game_input::reset_toggle_capture();
+        assert!(crate::game_input::begin_toggle_start());
+        crate::game_input::confirm_toggle_start();
+
+        let mut controller = ptt_controller(false);
+        controller.state = AppState::Listening;
+
+        assert_eq!(
+            handle_ptt_edge(PttEdge::Press, &mut controller, None).unwrap(),
+            PttAction::SpawnToggleStopWorker
+        );
+        assert_eq!(
+            crate::game_input::toggle_capture_state(),
+            ToggleCapture::Stopping
+        );
+        crate::game_input::reset_toggle_capture();
+    }
+
+    #[test]
+    fn ptt_dispatch_stopping_ready_recovers_on_press() {
+        use crate::hotkey::ptt_dispatch::{handle_ptt_edge, PttAction, PttEdge};
+
+        let _lock = crate::game_input::toggle_test_lock();
+        crate::game_input::reset_toggle_capture();
+        assert!(crate::game_input::begin_toggle_start());
+        assert!(crate::game_input::begin_toggle_stop());
+
+        let mut controller = ptt_controller(true);
+        controller.state = AppState::Ready;
+
+        let action = handle_ptt_edge(PttEdge::Press, &mut controller, None).unwrap();
+        assert!(matches!(
+            action,
+            PttAction::SpawnPress | PttAction::NotifyIgnored { .. }
+        ));
+        crate::game_input::reset_toggle_capture();
     }
 
 }

@@ -21,7 +21,9 @@ if (Test-Path (Join-Path $cmakeBin "cmake.exe")) {
     $env:PATH = "$cmakeBin;$env:PATH"
 }
 . (Join-Path $PSScriptRoot "ensure-rust-path.ps1")
+. (Join-Path $PSScriptRoot "ensure-libclang.ps1")
 . (Join-Path $PSScriptRoot "resolve-local-features.ps1")
+. (Join-Path $PSScriptRoot "prune-cargo-target.ps1")
 $system32 = Join-Path $env:SystemRoot "System32"
 $nodejsDir = Join-Path ${env:ProgramFiles} "nodejs"
 foreach ($prefix in @($system32, $nodejsDir)) {
@@ -33,9 +35,8 @@ foreach ($prefix in @($system32, $nodejsDir)) {
 $features = Resolve-LocalFeatures -RepoRoot $repoRoot
 $cargoJobs = Set-LlamaCppBuildParallelism -RepoRoot $repoRoot
 Enable-DiarizationBlasLink -RepoRoot $repoRoot -Features $features
-if ($null -eq $env:VEYRO_CARGO_INCREMENTAL) {
-    $env:CARGO_INCREMENTAL = "0"
-}
+Set-VeyroCargoIncrementalDefault
+Enable-VeyroDevFastLink
 
 $cargoExe = (Get-Command cargo -ErrorAction SilentlyContinue).Source
 if (-not $cargoExe) {
@@ -63,6 +64,7 @@ if (-not (Test-VeyroDevIsAdmin)) {
 }
 
 Write-Host "Direct dev: features=$features cargoJobs=$cargoJobs"
+Invoke-VeyroCargoTargetPrune -RepoRoot $repoRoot -DevSession
 & node $tauriJs dev --features $features -- -j $cargoJobs
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE

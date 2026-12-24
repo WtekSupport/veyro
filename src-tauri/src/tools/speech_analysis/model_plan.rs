@@ -16,7 +16,7 @@ pub const METRIC_NEEDS: &[(&str, &[SttCapability])] = &[
     ),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SpeechAnalysisModelPolicy {
     #[default]
@@ -25,7 +25,7 @@ pub enum SpeechAnalysisModelPolicy {
     Manual,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechAnalysisPlan {
     pub main: Option<LocalSttVariantDto>,
@@ -35,7 +35,7 @@ pub struct SpeechAnalysisPlan {
     pub missing_caps: Vec<SttCapability>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, specta::Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalSttVariantDto {
     pub family: LocalSttFamily,

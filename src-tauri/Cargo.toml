@@ -1,6 +1,6 @@
 [package]
 name = "veyro"
-version = "1.10.37"
+version = "1.11.2"
 description = "Veyro — desktop voice dictation by MKdee Tech"
 authors = ["MKdee Tech"]
 edition = "2021"
@@ -35,11 +35,18 @@ speakrs-coreml = ["local-diarization-speakrs", "speakrs/coreml"]
 name = "veyro_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[[bin]]
+name = "export-bindings"
+path = "src/bin/export-bindings.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 serde_json = "1"
-
 [dependencies]
+specta = { version = "=2.0.0-rc.25", features = ["derive", "serde_json"] }
+specta-serde = "0.0.12"
+specta-typescript = "0.0.12"
+tauri-specta = { version = "=2.0.0-rc.25", features = ["derive", "typescript"] }
 tauri = { version = "2.12.1", features = ["protocol-asset", "tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-notification = "2"
@@ -83,7 +90,7 @@ whisper-rs = { version = "0.14", optional = true }
 sherpa-onnx = { version = "1.13.8", optional = true, default-features = false, features = ["shared"] }
 tar = "0.4"
 bzip2 = "0.5"
-llama-cpp-2 = { version = "0.1", optional = true, default-features = false, features = ["openmp"] }
+llama-cpp-2 = { version = "0.1.159", optional = true, default-features = false, features = ["openmp"] }
 encoding_rs = "0.8"
 flacenc = "0.4"
 rfd = "0.15"
@@ -105,6 +112,11 @@ speakrs = { version = "0.5", optional = true, default-features = false, features
 # OS trust store for HF downloads (corporate TLS). Used by speakrs ensure path in veyro.
 ureq = { version = "3.4", optional = true, default-features = false, features = ["json", "gzip", "socks-proxy", "rustls", "platform-verifier"] }
 veyro-diarization-blas = { path = "../crates/veyro-diarization-blas", optional = true }
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+uuid = { version = "1.28.0", features = ["v4", "serde"] }
+rmcp = { version = "3.5.1", features = ["client", "transport-child-process", "transport-streamable-http-client", "transport-streamable-http-client-reqwest", "client-side-sse", "reqwest"] }
+process-wrap = { version = "10", features = ["tokio1"] }
+http = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Controls", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_System_SystemInformation", "Win32_System_Console", "Win32_Security", "Win32_Security_Authorization"] }

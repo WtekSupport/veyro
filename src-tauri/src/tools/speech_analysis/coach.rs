@@ -15,7 +15,7 @@ const OPENAI_CHAT_COMPLETIONS_URL: &str = "https://api.openai.com/v1/chat/comple
 const COACH_OPENAI_MODEL: &str = "gpt-4.1-mini";
 const TRANSCRIPT_EXCERPT_MAX: usize = 4000;
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 struct ChatRequest<'a> {
     model: &'a str,
     temperature: f32,
@@ -23,28 +23,28 @@ struct ChatRequest<'a> {
     messages: Vec<ChatMessage<'a>>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 struct ChatMessage<'a> {
     role: &'a str,
     content: &'a str,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, specta::Type)]
 struct ChatResponse {
     choices: Vec<ChatChoice>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, specta::Type)]
 struct ChatChoice {
     message: ChatChoiceMessage,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, specta::Type)]
 struct ChatChoiceMessage {
     content: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 struct CoachLlmPayload {
     summary: String,
@@ -140,6 +140,7 @@ async fn coach_with_local(
         max_tokens: 900,
         disable_thinking: true,
         use_gec_context: false,
+        use_mcp_context: false,
     };
     engine
         .complete(system, brief, params)

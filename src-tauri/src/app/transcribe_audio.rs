@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::transcription::models::WhisperProgressCallback;
 
@@ -14,6 +15,43 @@ use crate::transcription::{
 };
 
 const RETRY_MIN_DURATION_MS: u64 = 400;
+/// whisper.cpp rejects decode below ~1 s; pad rather than returning empty text.
+const MIN_DECODE_DURATION_MS: u64 = 1000;
+
+fn pad_for_decode(segment: AudioSegment) -> AudioSegment {
+    segment.pad_to_min_duration_ms(MIN_DECODE_DURATION_MS)
+}
+
+/// Wall-clock budget for one VAD segment decode (scales with audio length).
+pub fn transcribe_timeout_for_segment(duration_ms: u64) -> Duration {
+    let ms = duration_ms.saturating_mul(8).clamp(15_000, 300_000);
+    Duration::from_millis(ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pad_for_decode_meets_whisper_minimum() {
+        let short = AudioSegment::new(vec![0.0; 11_200], 16_000, 1);
+        assert_eq!(short.duration_ms, 700);
+        let padded = pad_for_decode(short);
+        assert!(padded.duration_ms >= MIN_DECODE_DURATION_MS);
+    }
+
+    #[test]
+    fn transcribe_timeout_scales_with_audio() {
+        assert_eq!(
+            transcribe_timeout_for_segment(500),
+            Duration::from_millis(15_000)
+        );
+        assert_eq!(
+            transcribe_timeout_for_segment(10_000),
+            Duration::from_millis(80_000)
+        );
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TranscribeSegmentFlags {
@@ -31,6 +69,9 @@ pub async fn transcribe_segment_with_retries(
     flags: TranscribeSegmentFlags,
     auto_language_hint: Option<String>,
 ) -> Result<TranscriptionResult, TranscriptionError> {
+    let segment = pad_for_decode(segment);
+    let captured = pad_for_decode(captured);
+
     let prompt = build_whisper_prompt(&prompt_input);
     let options = TranscriptionOptions {
         language: whisper_transcription_language(settings),

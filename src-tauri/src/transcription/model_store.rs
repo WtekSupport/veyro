@@ -35,14 +35,14 @@ pub fn validate_whisper_file(path: &Path, file_name: &str) -> Result<(), String>
     Ok(())
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, specta::Type)]
 pub struct DownloadProgress {
     pub downloaded: u64,
     pub total: Option<u64>,
     pub percent: Option<f32>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, specta::Type)]
 pub struct WhisperModelInfo {
     pub kind: WhisperModelKind,
     pub path: String,

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::settings::AppSettings;
 
 /// Where live dictation samples come from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum CaptureSourceKind {
     #[default]

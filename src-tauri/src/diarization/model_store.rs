@@ -48,7 +48,7 @@ pub fn speakrs_bundle_file_valid(path: &Path, file_name: &str) -> bool {
         .ok()
         .is_some_and(|meta| meta.len() >= speakrs_file_min_bytes(file_name))
 }
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct DiarizationModelStatus {
     pub path: String,

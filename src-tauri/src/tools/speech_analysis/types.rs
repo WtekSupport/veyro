@@ -4,7 +4,7 @@ use crate::timed_text::TimedTextSegment;
 
 use super::model_plan::{LocalSttVariantDto, SpeechAnalysisModelPolicy};
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechAnalysisOptions {
     #[serde(default)]
@@ -40,7 +40,7 @@ pub struct SpeechAnalysisOptions {
     pub reference_preset_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SpeechAnalysisMode {
     #[default]
@@ -48,7 +48,7 @@ pub enum SpeechAnalysisMode {
     ReadAloud,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum SpeechRegister {
     Reading,
@@ -61,7 +61,7 @@ impl Default for SpeechRegister {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SpeechRegisterHint {
     #[default]
@@ -70,7 +70,7 @@ pub enum SpeechRegisterHint {
     Spontaneous,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechAnalysisAccumulation {
     pub profile_id: String,
@@ -81,7 +81,7 @@ pub struct SpeechAnalysisAccumulation {
     pub combined_word_count: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechAnalysisMeta {
     pub speech_register: SpeechRegister,
@@ -94,7 +94,7 @@ pub struct SpeechAnalysisMeta {
     pub accumulation: Option<SpeechAnalysisAccumulation>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReferenceWordAlignment {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -104,7 +104,7 @@ pub struct ReferenceWordAlignment {
     pub matched: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ReferenceEvalReport {
     pub reference_word_count: usize,
@@ -115,7 +115,7 @@ pub struct ReferenceEvalReport {
     pub alignment: Vec<ReferenceWordAlignment>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechAnalysisCache {
     pub transcript: String,
@@ -128,7 +128,7 @@ pub struct SpeechAnalysisCache {
     pub coach: Option<SpeechAnalysisCoach>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum CoachStatus {
     Available,
@@ -136,7 +136,7 @@ pub enum CoachStatus {
     Failed,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechAnalysisCoach {
     pub status: CoachStatus,
@@ -152,7 +152,7 @@ pub struct SpeechAnalysisCoach {
     pub failed_message_key: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ReliabilityLevel {
     High,
@@ -161,7 +161,7 @@ pub enum ReliabilityLevel {
     Unavailable,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct QcReport {
     pub duration_ms: u64,
@@ -176,7 +176,7 @@ pub struct QcReport {
     pub flags: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FluencyReport {
     pub word_count: usize,
@@ -209,7 +209,7 @@ pub struct FluencyReport {
     pub repetition_count: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct F0ContourPoint {
     pub time_ms: u64,
@@ -217,14 +217,14 @@ pub struct F0ContourPoint {
     pub hz: Option<f32>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FillerHit {
     pub phrase: String,
     pub count: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProsodyReport {
     pub f0_median_hz: Option<f32>,
@@ -239,7 +239,7 @@ pub struct ProsodyReport {
     pub voice_quality: Option<VoiceQualityReport>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceQualityReport {
     pub jitter_local_percent: Option<f32>,
@@ -248,7 +248,7 @@ pub struct VoiceQualityReport {
     pub low_confidence: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WordGopHit {
     pub text: String,
@@ -257,7 +257,7 @@ pub struct WordGopHit {
     pub gop: f32,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum PitchExpressiveness {
     Monotone,
@@ -265,7 +265,7 @@ pub enum PitchExpressiveness {
     Expressive,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct IntelligibilityReport {
     pub mean_word_confidence: Option<f32>,
@@ -274,7 +274,7 @@ pub struct IntelligibilityReport {
     pub reliability: ReliabilityLevel,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct LowConfidenceWord {
     pub text: String,
@@ -283,14 +283,14 @@ pub struct LowConfidenceWord {
     pub confidence: f32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SttVariantDownloadHint {
     pub family: String,
     pub quant: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WeakSymbolSummary {
     pub symbol: String,
@@ -301,7 +301,7 @@ pub struct WeakSymbolSummary {
     pub low_sample: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ArticulationReport {
     pub reliability: ReliabilityLevel,
@@ -322,7 +322,7 @@ pub struct ArticulationReport {
     pub word_gop_hits: Vec<WordGopHit>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechAnalysisCaveat {
     pub code: String,
@@ -330,7 +330,7 @@ pub struct SpeechAnalysisCaveat {
     pub param: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum DimensionStatus {
     Available,
@@ -338,7 +338,7 @@ pub enum DimensionStatus {
     Unavailable,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum OverallScoreMode {
     Hidden,
@@ -346,7 +346,7 @@ pub enum OverallScoreMode {
     Full,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SummaryDimension {
     pub id: String,
@@ -365,7 +365,7 @@ pub struct SummaryDimension {
     pub reason_required_tokens: Option<u32>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechAnalysisReliability {
     pub level: ReliabilityLevel,
@@ -373,7 +373,7 @@ pub struct SpeechAnalysisReliability {
     pub label_key: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechAnalysisCoverage {
     pub included: u8,
@@ -382,7 +382,7 @@ pub struct SpeechAnalysisCoverage {
     pub missing_ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProblemWord {
     pub text: String,
@@ -395,7 +395,7 @@ pub struct ProblemWord {
     pub context: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RepetitionExample {
     pub token: String,
@@ -405,7 +405,7 @@ pub struct RepetitionExample {
     pub kind: RepetitionKind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum RepetitionKind {
     Stutter,
@@ -413,7 +413,7 @@ pub enum RepetitionKind {
     PossibleDeliberate,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechAnalysisProblems {
     pub source_key: String,
@@ -424,7 +424,7 @@ pub struct SpeechAnalysisProblems {
     pub repetition_examples: Vec<RepetitionExample>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechAnalysisSummary {
     pub overall_score_mode: OverallScoreMode,
@@ -444,7 +444,7 @@ pub struct SpeechAnalysisSummary {
     pub problems: SpeechAnalysisProblems,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SubstitutionPair {
     pub expected: String,
@@ -452,7 +452,7 @@ pub struct SubstitutionPair {
     pub count: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PhonemeSegment {
     pub symbol: String,
@@ -461,7 +461,7 @@ pub struct PhonemeSegment {
     pub gop: Option<f32>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechAnalysisReport {
     pub path_key: String,

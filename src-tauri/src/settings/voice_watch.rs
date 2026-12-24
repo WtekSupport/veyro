@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum VoiceWatchTextModeOverride {
     #[default]
@@ -12,7 +12,7 @@ pub enum VoiceWatchTextModeOverride {
     Skill,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(untagged)]
 pub enum VoiceWatchTextMode {
     Named(VoiceWatchTextModeOverride),
@@ -60,7 +60,7 @@ impl VoiceWatchTextMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum VoiceWatchNotifyMode {
     Off,
@@ -107,7 +107,7 @@ fn default_history_days() -> u32 {
     30
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type, PartialEq)]
 #[serde(default)]
 pub struct VoiceWatchSettings {
     pub enabled: bool,

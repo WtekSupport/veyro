@@ -18,7 +18,7 @@ const ENVELOPE_VERSION: u32 = 1;
 /// The settings key, read from the Keychain once per launch.
 static SETTINGS_KEY: Mutex<Option<[u8; 32]>> = Mutex::new(None);
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, specta::Type)]
 pub struct EncryptedEnvelope {
     pub v: u32,
     pub nonce: String,

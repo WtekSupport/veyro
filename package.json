@@ -1,13 +1,14 @@
 {
   "name": "veyro",
   "private": true,
-  "version": "1.10.37",
+  "version": "1.11.2",
   "type": "module",
   "scripts": {
     "prepare": "node scripts/ensure-git-hooks.mjs",
     "predev": "node scripts/free-dev-port.mjs",
     "dev": "vite",
     "build": "tsc && vite build",
+    "export-ipc-bindings": "powershell -ExecutionPolicy Bypass -File scripts/export-ipc-bindings.ps1",
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "powershell -ExecutionPolicy Bypass -File scripts/tauri-dev-local.ps1",

@@ -6,16 +6,17 @@ use serde::Deserialize;
 
 const CORPUS_TOML: &str = include_str!("../../../resources/speech_analysis/calibration_corpus.toml");
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, specta::Type)]
 pub struct CalibrationClip {
     pub id: String,
     pub path: String,
     pub expected_rank: u8,
     #[serde(default)]
+    #[allow(dead_code)]
     pub notes: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 struct CorpusFile {
     clip: Vec<CalibrationClip>,
 }
@@ -49,6 +50,7 @@ mod tests {
     fn corpus_file_parses() {
         let clips = load_calibration_clips();
         assert!(clips.len() >= 10);
+        assert!(clips.iter().all(|c| !c.id.is_empty()));
     }
 
     #[test]

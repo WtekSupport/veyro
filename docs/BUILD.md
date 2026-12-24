@@ -79,11 +79,13 @@ cargo clean -p veyro --manifest-path src-tauri/Cargo.toml
 npm run tauri:dev
 ```
 
-Скрипт dev по умолчанию ставит `CARGO_INCREMENTAL=0` на Windows; для более быстрых пересборок можно `VEYRO_CARGO_INCREMENTAL=1`.
+Скрипт dev по умолчанию ставит `CARGO_INCREMENTAL=1` (`VEYRO_CARGO_INCREMENTAL=0` — отключить incremental на Windows, если нужна максимально «чистая» пересборка).
+
+**Долго висит `998/1001: veyro`?** Это не «ещё 998 crate’ов», а **линковка** финального exe (Tauri + весь локальный ML-стек). Ускорение: incremental + `split-debuginfo = unpacked` (`src-tauri/.cargo/config.toml`), по умолчанию **`rust-lld`** если есть `rust-lld.exe` рядом с `rustc` (`VEYRO_DISABLE_FAST_LINK=1` — вернуть `link.exe`), не трогать `C:\veyro-target` между итерациями. Первая полная линковка всё равно минуты; после правки одного `.rs` — заметно быстрее.
 
 **Диаризация (speakrs) / `cblas_dgemm` LNK2019:** при `local-diarization-speakrs` speakrs включает BLAS у общего `ndarray`, и линковка cdylib `polyvoice` тоже требует CBLAS (Intel MKL на x86_64). `npm run tauri:dev` / `tauri:build` перед `cargo` вызывают `scripts/set-diarization-blas-rustflags.ps1` (краткий путь к MKL из ocipkg + `RUSTFLAGS` с `/LIBPATH` для MSVC). Вручную: `powershell -File scripts/set-diarization-blas-rustflags.ps1 -RepoRoot .`, затем **в той же сессии** `cargo build …`. Обход без speakrs: `VEYRO_DISABLE_DIARIZATION_SPEAKRS=1`.
 
-**Silero TE (libtorch):** `npm run tauri:dev` / `tauri:build` вызывают `scripts/stage-libtorch-dlls.ps1` (скачивает Intel MKL redist при первом запуске, кладёт DLL рядом с `veyro.exe` и в `debug/deps/`). Вручную: `powershell -File scripts/stage-libtorch-dlls.ps1 -RepoRoot . -Profile debug`. Сборка с `silero-te` также копирует DLL из `src-tauri/binaries/` через `build.rs`. Если видите **Intel MKL FATAL ERROR** (`mkl_avx512.1.dll` / `mkl_def.1.dll`), убедитесь что `CARGO_TARGET_DIR=C:\veyro-target` (не другой каталог) и перезапустите dev после staging.
+**Silero TE (libtorch):** при feature `silero-te` скрипт `scripts/ensure-libtorch.ps1` кладёт LibTorch 2.3.0 CPU в `.tools/libtorch/` и выставляет `LIBTORCH` (обходит битые частичные распаковки в `torch-sys` OUT_DIR). `npm run tauri:dev` / `tauri:build` также вызывают `scripts/stage-libtorch-dlls.ps1` (Intel MKL redist, DLL рядом с `veyro.exe` и в `debug/deps/`). Отключить Silero TE без VAD: `VEYRO_DISABLE_SILERO_TE=1`. Вручную: `powershell -File scripts/stage-libtorch-dlls.ps1 -RepoRoot . -Profile debug`. Если видите **Intel MKL FATAL ERROR** (`mkl_avx512.1.dll` / `mkl_def.1.dll`), убедитесь что `CARGO_TARGET_DIR=C:\veyro-target` (не другой каталог) и перезапустите dev после staging.
 
 ### Release + NSIS-инсталлятор
 
@@ -129,6 +131,8 @@ npm run start:release
 Dev и release **всегда** пишут артефакты в `C:\veyro-target` (без пробелов в пути — нужно для llama.cpp Vulkan).
 
 Переопределение: `VEYRO_CARGO_TARGET_DIR` (не используйте пути с пробелами).
+
+Перед **`tauri dev`** — **`prune-cargo-target.ps1 -DevSession`**: только дубликаты `*/build/<crate>-<oldhash>/` и старые `tauri-dev-*.log` (incremental и `deps` не трогаются, чтобы не пересобирать сотни крейтов). Перед **`tauri:build`** — полный prune: [`cargo-sweep`](https://github.com/hackcraft-de/cargo-sweep) `cargo sweep -t N` (`N` = `VEYRO_PRUNE_TARGET_DAYS`, по умолчанию **7**), иначе fallback с очисткой incremental. Принудительный полный sweep и перед dev: `VEYRO_PRUNE_EVERY_BUILD=1`. Отключить: `VEYRO_SKIP_TARGET_PRUNE=1`. Полная очистка: `cargo clean --manifest-path src-tauri/Cargo.toml` (долго).
 
 При ошибке `vulkan-shaders-gen` скрипт автоматически вызывает `finish-llama-cpp-build.ps1` и повторяет сборку.
 
@@ -190,7 +194,12 @@ Portable Vulkan SDK: положите `vulkan_sdk.exe` в `.tools/` — расп
 | `VEYRO_DISABLE_VAD_SILERO=1` | Без Silero VAD (только WebRTC в детекторе речи) |
 | `VEYRO_ALLOW_CUDA=1` | Разрешить авто-выбор CUDA вместо Vulkan (NVIDIA) |
 | `VEYRO_CMAKE_PARALLEL` | Параллелизм `cmake --build` для llama.cpp (по умолчанию `1`; Rust компилируется отдельно) |
-| `VEYRO_CARGO_JOBS` | Параллелизм `cargo -j` (по умолчанию число логических ядер CPU) |
+| `VEYRO_CARGO_JOBS` | Параллелизм `cargo -j` (по умолчанию `14`) |
+| `VEYRO_CARGO_INCREMENTAL` | `CARGO_INCREMENTAL` для dev (по умолчанию `1`; `0` — выключить) |
+| `VEYRO_DISABLE_FAST_LINK` | Не использовать `rust-lld` для dev (MSVC `link.exe`) |
+| `VEYRO_SKIP_TARGET_PRUNE` | Не чистить `CARGO_TARGET_DIR` перед dev/build |
+| `VEYRO_PRUNE_EVERY_BUILD` | Полный `cargo sweep` и перед dev (по умолчанию dev — только quick trim) |
+| `VEYRO_PRUNE_TARGET_DAYS` | Порог «не использовалось N дней» для `cargo sweep -t` при release/full prune (по умолчанию `7`) |
 | `VEYRO_RELEASE_PROFILE` | Cargo-профиль release: по умолчанию быстрый `release`; для GitHub — `release-dist` или `npm run tauri:build:dist` |
 | `VEYRO_CARGO_TARGET_DIR` | Переопределить каталог сборки (по умолчанию `C:\veyro-target`) |
 
@@ -261,7 +270,8 @@ npm run tauri build -- --features local-whisper-vulkan,local-llm-vulkan
 | GigaAM v3 e2e RNNT | INT8 | k2-fsa `asr-models` (punct transducer, `feature_dim=64`) |
 | GigaAM v3 e2e CTC | INT8 | k2-fsa `asr-models` (punct CTC, `feature_dim=64`) |
 | Canary-Qwen 2.5B | INT8 | sidecar NeMo SALM + Optimum Quanto (HF `nvidia/canary-qwen-2.5b`) |
-| Granite Speech 3.3 8B | Q4/Q8 | sidecar CrispASR + GGUF (`cstr/granite-speech-3.3-8b-GGUF`) |
+| Granite Speech 3.3 8B | Q4/Q8 | sidecar CrispASR + GGUF (`cstr/granite-speech-3.3-8b-GGUF`); **live** dictation uses `crispasr --stream --stream-json` when streaming STT is enabled |
+| Sherpa streaming Zipformer EN / RU | INT8 | отдельные **online** tar из [k2-fsa/sherpa-onnx releases](https://github.com/k2-fsa/sherpa-onnx/releases) (`sherpa-onnx-streaming-zipformer-en-2023-06-26`, `sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16`); не путать с offline Parakeet/GigaAM |
 
 Sherpa-бандлы: `%AppData%\Veyro\models\sherpa\{family}\{int8|fp16|fp32}\`.  
 Sidecar: `%AppData%\Veyro\models\sidecar\{family}\{quant}\`.  
@@ -311,6 +321,20 @@ npx tauri icon src-tauri/icons/icon.png
 | `TAURI_SIGNING_PRIVATE_KEY` | Подпись обновлений |
 
 API key задаётся только через UI (OS keyring).
+
+---
+
+## IPC: TypeScript bindings (tauri-specta)
+
+Типы и `commands` для WebView генерируются из Rust в [`src/generated/bindings.ts`](../src/generated/bindings.ts). Файл **в git**, чтобы frontend-сборка не требовала Rust.
+
+Обновление после изменений IPC/DTO:
+
+```powershell
+npm run export-ipc-bindings
+```
+
+На Windows скрипт задаёт `__COMPAT_LAYER=RunAsInvoker` (основной exe собран с `requireAdministrator`). В CI (Linux) проверка: `cargo run --no-default-features --bin export-bindings` и `git diff --exit-code src/generated/bindings.ts`.
 
 ---
 

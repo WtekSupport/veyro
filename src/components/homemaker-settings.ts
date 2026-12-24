@@ -98,6 +98,12 @@ function renderDownloadProgress(
 
   }
 
+  if (progress.percent != null && progress.percent >= 100) {
+
+    return "";
+
+  }
+
 
 
   const percent =

@@ -3,6 +3,8 @@ pub mod factory;
 pub mod local;
 #[cfg(feature = "local-sherpa-stt")]
 pub mod local_sherpa;
+#[cfg(feature = "local-sherpa-stt")]
+pub mod local_sherpa_online;
 pub mod local_sidecar;
 pub mod local_stt_model_store;
 pub mod language;
@@ -17,6 +19,7 @@ pub mod models;
 pub mod openai;
 pub mod prompt;
 pub mod provider;
+pub mod streaming;
 
 pub use factory::create_transcriber;
 pub use language::{

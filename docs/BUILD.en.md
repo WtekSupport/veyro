@@ -50,6 +50,20 @@ Release artifacts default to `C:\veyro-target` (override with `VEYRO_CARGO_TARGE
 
 Full table: [BUILD.md](BUILD.md#отключение-функционала-opt-out).
 
+## IPC TypeScript bindings (tauri-specta)
+
+Rust commands and shared DTOs export to [`src/generated/bindings.ts`](../src/generated/bindings.ts). The file is **git-tracked** so `npm ci && npm run build` does not require Rust on frontend-only machines.
+
+Regenerate after changing `#[tauri::command]` handlers or `specta::Type` DTOs:
+
+```powershell
+npm run export-ipc-bindings
+```
+
+On Windows the helper sets `__COMPAT_LAYER=RunAsInvoker` because the main app binary uses an admin manifest; Linux/macOS CI runs `cargo run --no-default-features --bin export-bindings` directly (see `.github/workflows/ci.yml`).
+
+[`src/api.ts`](../src/api.ts) re-exports `commands` from the generated file and keeps event names plus frontend helpers.
+
 ## Contributing builds
 
 Full signed release builds and updater keys are **maintainer-only**. See [CONTRIBUTING.md](../CONTRIBUTING.md) and [UPDATER.md](UPDATER.md).

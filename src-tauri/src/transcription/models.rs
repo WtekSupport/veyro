@@ -76,7 +76,7 @@ impl std::fmt::Debug for TranscriptionOptions {
 
 use crate::timed_text::TimedTextSegment;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct TranscriptionResult {
     pub text: String,
     pub confidence: Option<f32>,

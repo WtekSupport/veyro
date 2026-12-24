@@ -1,10 +1,10 @@
 use std::collections::HashSet;
-
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
 use crate::llm::engine::{LlmCompletionParams, LlmEngine};
+use crate::llm::user_error;
 use crate::network::openai_error::OpenAiError;
 use crate::network::retry::RetryConfig;
 use crate::settings::secrets;
@@ -31,6 +31,7 @@ const CUSTOM_SKILL_RETRY_TEMPERATURE: f32 = 0.25;
 const TOP_P: f32 = 1.0;
 const SIMILARITY_RETRY_THRESHOLD: f64 = 0.82;
 const STRONGER_CUSTOM_SKILL_SUFFIX: &str = r#"Предыдущий результат был слишком близок к сырой диктовке. Перепиши СИЛЬНЕЕ, строго следуя инструкциям выше."#;
+const LOCAL_CUSTOM_SKILL_DIRECT_SYSTEM: &str = "Apply the instructions in the user message to the dictation text. Reply with only the transformed result — no reasoning, no labels, no markdown fences.";
 
 #[derive(Debug, thiserror::Error)]
 pub enum RewriteError {
@@ -49,31 +50,41 @@ impl RewriteError {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, specta::Type)]
 struct ChatRequest<'a> {
     model: &'a str,
-    temperature: f32,
-    top_p: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    temperature: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    top_p: Option<f32>,
     messages: Vec<ChatMessage<'a>>,
 }
 
-#[derive(Serialize)]
+fn model_disallows_sampling_params(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    lower.starts_with("gpt-5")
+        || lower.starts_with("o1")
+        || lower.starts_with("o3")
+        || lower.starts_with("o4")
+}
+
+#[derive(Serialize, specta::Type)]
 struct ChatMessage<'a> {
     role: &'a str,
     content: &'a str,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, specta::Type)]
 struct ChatResponse {
     choices: Vec<ChatChoice>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, specta::Type)]
 struct ChatChoice {
     message: ChatChoiceMessage,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, specta::Type)]
 struct ChatChoiceMessage {
     content: Option<String>,
 }
@@ -119,6 +130,7 @@ pub async fn rewrite_transcription(
                 raw,
                 mode,
                 ai_rewrite_skill,
+                &settings.openai_rewrite_model,
                 settings.local_llm_model,
                 settings.emulate_enter,
                 protected_terms,
@@ -140,6 +152,19 @@ pub async fn rewrite_transcription(
     };
 
     match result {
+        Ok(text) if text.trim().is_empty() && !raw.trim().is_empty() => {
+            warn!("text rewrite returned empty output after sanitize");
+            Ok(RewriteOutcome {
+                text: apply_basic_cleanup(raw),
+                used_fallback: true,
+                fallback_reason: Some(
+                    user_error::localize_llm_error(
+                        &"local LLM produced no usable text (often thinking-only output)".to_string(),
+                        settings,
+                    ),
+                ),
+            })
+        }
         Ok(text) => Ok(RewriteOutcome {
             text,
             used_fallback: false,
@@ -184,27 +209,35 @@ async fn rewrite_with_local_llm(
     )?;
     let user_message = format_local_rewrite_user_message(raw, mode, settings.local_llm_model);
     let system_prompt = local_llm_system_prompt(&config.system_prompt, settings.local_llm_model);
-    let mut completion_params = if config.use_gec_params {
+    let completion_params = if config.use_gec_params {
         LlmCompletionParams::for_gec()
     } else if mode == TextProcessingMode::Optimization {
-        local_optimization_completion_params(config.temperature, raw)
+        local_optimization_completion_params(config.temperature, raw, settings.local_llm_model)
+    } else if mode == TextProcessingMode::CustomSkill {
+        local_custom_skill_completion_params(config.temperature, raw, settings.local_llm_model)
     } else {
-        LlmCompletionParams::for_rewrite(config.temperature)
+        LlmCompletionParams::for_rewrite(config.temperature, settings.local_llm_model)
     };
-    if settings.local_llm_model.supports_hybrid_thinking() {
-        completion_params.disable_thinking = true;
-    }
 
-    let first = llm_engine
-        .complete(&system_prompt, &user_message, completion_params)
-        .await
-        .map_err(RewriteError::Local)?;
-    let first = sanitize_rewrite_output(&first);
+    let heavy_rewrite = settings.local_llm_model.is_heavy_local_text_rewrite();
+    let first_raw = local_llm_complete(
+        llm_engine,
+        settings,
+        &system_prompt,
+        &user_message,
+        completion_params,
+    )
+    .await?;
+    let first = pick_sanitized_rewrite_output(&first_raw);
     let mut result = first.clone();
+    let mut retry_raw_storage: Option<String> = None;
 
     let mut needs_retry = !config.use_gec_params
         && is_ai_rewrite_mode(mode)
-        && needs_mode_retry(mode, raw, &first);
+        && (first.trim().is_empty() || needs_mode_retry(mode, raw, &first));
+    if heavy_rewrite && mode == TextProcessingMode::CustomSkill {
+        needs_retry = first.trim().is_empty();
+    }
     if mode == TextProcessingMode::Optimization
         && !config.use_gec_params
         && token_jaccard_similarity(raw, &first) > 0.88
@@ -224,34 +257,157 @@ async fn rewrite_with_local_llm(
             model: config.model,
             use_gec_params: false,
         };
-        let retry_system_prompt =
-            local_llm_system_prompt(&retry_config.system_prompt, settings.local_llm_model);
-        let mut retry_params = if mode == TextProcessingMode::Optimization {
-            local_optimization_completion_params(retry_config.temperature, raw)
+        let retry_system_prompt = if mode == TextProcessingMode::CustomSkill {
+            local_llm_system_prompt(
+                &format!(
+                    "{}\n\nReply with ONLY the transformed text required by the skill above. \
+                     No chain-of-thought, no reasoning tags, no explanations.",
+                    config.system_prompt.trim()
+                ),
+                settings.local_llm_model,
+            )
         } else {
-            LlmCompletionParams::for_rewrite(retry_config.temperature)
+            local_llm_system_prompt(&retry_config.system_prompt, settings.local_llm_model)
         };
-        if settings.local_llm_model.supports_hybrid_thinking() {
-            retry_params.disable_thinking = true;
+        let retry_params = if mode == TextProcessingMode::Optimization {
+            local_optimization_completion_params(
+                retry_config.temperature,
+                raw,
+                settings.local_llm_model,
+            )
+        } else if mode == TextProcessingMode::CustomSkill {
+            local_custom_skill_completion_params(
+                retry_config.temperature,
+                raw,
+                settings.local_llm_model,
+            )
+        } else {
+            LlmCompletionParams::for_rewrite(retry_config.temperature, settings.local_llm_model)
+        };
+        let retry_raw = local_llm_complete(
+            llm_engine,
+            settings,
+            &retry_system_prompt,
+            &user_message,
+            retry_params.clone(),
+        )
+        .await?;
+        retry_raw_storage = Some(retry_raw.clone());
+        let retry = pick_sanitized_rewrite_output(&retry_raw);
+        if retry.trim().is_empty() && !retry_raw.trim().is_empty() {
+            warn!("local LLM rewrite retry was reasoning-only after sanitize");
         }
-        let retry = llm_engine
-            .complete(&retry_system_prompt, &user_message, retry_params)
-            .await
-            .map_err(RewriteError::Local)?;
-        let retry = sanitize_rewrite_output(&retry);
-        if rewrite_improved_for_mode(mode, raw, &first, &retry) {
+        if !retry.trim().is_empty()
+            && mode == TextProcessingMode::CustomSkill
+            && custom_skill_transform_applied(raw, &retry)
+        {
+            info!(
+                "local LLM custom skill retry applied (raw {} chars -> {} chars)",
+                raw.chars().count(),
+                retry.chars().count()
+            );
+            result = retry;
+        } else if !retry.trim().is_empty() && rewrite_improved_for_mode(mode, raw, &first, &retry) {
             info!(
                 "local LLM rewrite retry applied (raw {} chars -> {} chars)",
                 raw.chars().count(),
                 retry.chars().count()
             );
             result = retry;
-        } else if token_jaccard_similarity(raw, &retry) > token_jaccard_similarity(raw, &first) {
+        } else if !retry.trim().is_empty()
+            && token_jaccard_similarity(raw, &retry) > token_jaccard_similarity(raw, &first)
+        {
             result = retry;
+        } else if !heavy_rewrite
+            && retry.trim().is_empty()
+            && (first.trim().is_empty()
+                || (mode == TextProcessingMode::CustomSkill && needs_mode_retry(mode, raw, &first)))
+        {
+            warn!("local LLM rewrite retry empty; trying plain skill pass");
+            let plain = local_llm_complete(
+                llm_engine,
+                settings,
+                &system_prompt,
+                &user_message,
+                retry_params,
+            )
+            .await?;
+            let plain = pick_sanitized_rewrite_output(&plain);
+            if !plain.trim().is_empty() {
+                result = plain;
+            }
+        }
+    }
+
+    let wants_custom_skill_direct = result.trim().is_empty()
+        || (!heavy_rewrite && needs_custom_skill_retry(raw, &result))
+        || (heavy_rewrite && !custom_skill_transform_applied(raw, &result));
+    if mode == TextProcessingMode::CustomSkill && wants_custom_skill_direct {
+        if let Some(skill) = skill_body.as_deref() {
+        warn!("local LLM custom skill: trying rules-in-user layout");
+        let direct_user = format_local_custom_skill_direct_user_message(skill, raw);
+        let direct_system = local_llm_system_prompt(
+            LOCAL_CUSTOM_SKILL_DIRECT_SYSTEM,
+            settings.local_llm_model,
+        );
+        let direct_params =
+            local_custom_skill_completion_params(0.05, raw, settings.local_llm_model);
+        match local_llm_complete(
+            llm_engine,
+            settings,
+            &direct_system,
+            &direct_user,
+            direct_params,
+        )
+        .await
+        {
+            Ok(direct_raw) => {
+                let direct = pick_sanitized_rewrite_output(&direct_raw);
+                if !direct.trim().is_empty()
+                    && (result.trim().is_empty()
+                        || custom_skill_transform_applied(raw, &direct)
+                        || token_jaccard_similarity(raw, &direct)
+                            < token_jaccard_similarity(raw, &result))
+                {
+                    info!(
+                        "local LLM custom skill direct layout applied (raw {} chars -> {} chars)",
+                        raw.chars().count(),
+                        direct.chars().count()
+                    );
+                    result = direct;
+                } else if direct.trim().is_empty() && !direct_raw.trim().is_empty() {
+                    warn!(
+                        "local LLM custom skill direct layout empty after sanitize (raw {} chars)",
+                        direct_raw.chars().count()
+                    );
+                }
+            }
+            Err(error) => warn!("local LLM custom skill direct layout failed: {error}"),
+        }
         }
     }
 
     let mut finalized = finalize_mode_output(mode, raw, &result);
+    if finalized.trim().is_empty() || (mode == TextProcessingMode::CustomSkill && needs_custom_skill_retry(raw, &finalized))
+    {
+        for candidate in std::iter::once(&first_raw).chain(retry_raw_storage.as_ref()) {
+            let recovered = fallback_from_raw_llm_output(candidate);
+            if recovered.trim().is_empty() {
+                continue;
+            }
+            if mode != TextProcessingMode::CustomSkill
+                || custom_skill_transform_applied(raw, &recovered)
+                || token_jaccard_similarity(raw, &recovered) < SIMILARITY_RETRY_THRESHOLD
+            {
+                warn!(
+                    "local LLM rewrite: recovered {} chars from raw generation after sanitize",
+                    recovered.chars().count()
+                );
+                finalized = finalize_mode_output(mode, raw, &recovered);
+                break;
+            }
+        }
+    }
     if mode == TextProcessingMode::Optimization
         && (contains_profanity(&finalized) || output_needs_local_tone_cleanup(raw, &finalized))
     {
@@ -290,6 +446,7 @@ async fn rewrite_with_openai(
     raw: &str,
     mode: TextProcessingMode,
     ai_rewrite_skill: Option<&str>,
+    openai_rewrite_model: &str,
     _local_model: LlmModelKind,
     emulate_enter: bool,
     protected_terms: &[String],
@@ -317,13 +474,18 @@ async fn rewrite_with_openai(
         emulate_enter,
         protected_terms,
     )?;
+    let model = if openai_rewrite_model.trim().is_empty() {
+        config.model
+    } else {
+        openai_rewrite_model.trim()
+    };
     let user_message = if mode == TextProcessingMode::Optimization {
         format_optimization_user_message(raw)
     } else {
         format_rewrite_user_message(raw)
     };
 
-    let first = request_rewrite(http, &api_key, &config, &user_message).await?;
+    let first = request_rewrite(http, &api_key, &config, model, &user_message).await?;
     let first = sanitize_rewrite_output(&first);
     let mut result = first.clone();
 
@@ -335,7 +497,7 @@ async fn rewrite_with_openai(
             model: config.model,
             use_gec_params: false,
         };
-        let retry = request_rewrite(http, &api_key, &retry_config, &user_message).await?;
+        let retry = request_rewrite(http, &api_key, &retry_config, model, &user_message).await?;
         let retry = sanitize_rewrite_output(&retry);
         if rewrite_improved_for_mode(mode, raw, &first, &retry) {
             info!(
@@ -362,16 +524,18 @@ async fn request_rewrite(
     http: &Client,
     api_key: &str,
     config: &RewriteRequestConfig,
+    model: &str,
     user_message: &str,
 ) -> Result<String, RewriteError> {
     let retry = RetryConfig::default();
     let mut delay = retry.initial_delay_ms;
 
     for attempt in 0..retry.max_attempts {
+        let omit_sampling = model_disallows_sampling_params(model);
         let request = ChatRequest {
-            model: config.model,
-            temperature: config.temperature,
-            top_p: TOP_P,
+            model,
+            temperature: (!omit_sampling).then_some(config.temperature),
+            top_p: (!omit_sampling).then_some(TOP_P),
             messages: vec![
                 ChatMessage {
                     role: "system",
@@ -452,15 +616,75 @@ fn format_rewrite_user_message(raw: &str) -> String {
     raw.trim().to_string()
 }
 
-fn local_optimization_completion_params(temperature: f32, input: &str) -> LlmCompletionParams {
+fn local_optimization_completion_params(
+    temperature: f32,
+    input: &str,
+    model: LlmModelKind,
+) -> LlmCompletionParams {
     let mut params = LlmCompletionParams::for_optimization_rewrite(temperature);
     let estimated = input
         .chars()
         .count()
         .saturating_mul(2)
         .saturating_add(768);
-    params.max_tokens = (estimated as u32).clamp(768, 2048);
+    let cap = model.text_rewrite_max_output_tokens();
+    params.max_tokens = (estimated as u32).clamp(256, cap);
     params
+}
+
+fn local_custom_skill_completion_params(
+    temperature: f32,
+    input: &str,
+    model: LlmModelKind,
+) -> LlmCompletionParams {
+    let temperature = if model == LlmModelKind::Qwen25_7B {
+        temperature.min(0.1)
+    } else {
+        temperature
+    };
+    let mut params = LlmCompletionParams::for_rewrite(temperature, model);
+    let estimated = input
+        .chars()
+        .count()
+        .saturating_mul(3)
+        .saturating_add(512);
+    let cap = model.text_rewrite_max_output_tokens();
+    params.max_tokens = (estimated as u32).clamp(256, cap);
+    params
+}
+
+async fn local_llm_complete(
+    llm_engine: &LlmEngine,
+    settings: &AppSettings,
+    system_prompt: &str,
+    user_message: &str,
+    params: LlmCompletionParams,
+) -> Result<String, RewriteError> {
+    let model = settings.local_llm_model;
+    let future = llm_engine.complete(system_prompt, user_message, params);
+    let result = match model.text_rewrite_completion_timeout() {
+        Some(timeout) => match tokio::time::timeout(timeout, future).await {
+            Ok(inner) => inner,
+            Err(_) => {
+                warn!(
+                    "local LLM rewrite timed out after {}s ({model:?})",
+                    timeout.as_secs()
+                );
+                return Err(RewriteError::Local(user_error::localize_llm_error(
+                    &format!(
+                        "local LLM rewrite timed out after {} seconds",
+                        timeout.as_secs()
+                    ),
+                    settings,
+                )));
+            }
+        },
+        None => future.await,
+    };
+    result.map_err(|error| {
+        warn!("local LLM completion failed: {error}");
+        RewriteError::Local(user_error::localize_llm_error(&error, settings))
+    })
 }
 
 fn format_local_rewrite_user_message(
@@ -472,6 +696,16 @@ fn format_local_rewrite_user_message(
         raw.trim().to_string()
     } else if mode == TextProcessingMode::Optimization {
         format_optimization_user_message(raw)
+    } else if mode == TextProcessingMode::CustomSkill {
+        if model.prefer_plain_custom_skill_user_message() {
+            raw.trim().to_string()
+        } else {
+            format!(
+                "Transform the dictation below exactly as described in the system instructions. \
+                 Reply with ONLY the transformed text (no reasoning, no tags).\n\n{}",
+                raw.trim()
+            )
+        }
     } else {
         format_rewrite_user_message(raw)
     }
@@ -491,24 +725,28 @@ async fn local_profanity_cleanup_pass(
         &local_profanity_cleanup_system_prompt(protected_terms),
         settings.local_llm_model,
     );
-    let mut params = LlmCompletionParams::for_rewrite(OPTIMIZATION_RETRY_TEMPERATURE);
+    let mut params =
+        LlmCompletionParams::for_rewrite(OPTIMIZATION_RETRY_TEMPERATURE, settings.local_llm_model);
     params.max_tokens = (text.chars().count() as u32).saturating_mul(2).clamp(256, 1536);
-    if settings.local_llm_model.supports_hybrid_thinking() {
-        params.disable_thinking = true;
-    }
     llm_engine
         .complete(&system_prompt, text.trim(), params)
         .await
-        .map_err(RewriteError::Local)
+        .map_err(|error| RewriteError::Local(user_error::localize_llm_error(&error, settings)))
         .map(|value| sanitize_rewrite_output(&value))
 }
 
 fn local_llm_system_prompt(base: &str, model: LlmModelKind) -> String {
-    if model.supports_hybrid_thinking() {
+    let mut prompt = if model.disable_thinking_for_text_rewrite() {
         format!("{base}\n/no_think")
     } else {
         base.to_string()
+    };
+    if model == LlmModelKind::GptOss20b {
+        prompt.push_str(
+            "\n\nReply on the final channel only. Output just the transformed text with no analysis or commentary.",
+        );
     }
+    prompt
 }
 
 fn strip_model_reasoning(text: &str) -> String {
@@ -528,13 +766,149 @@ fn strip_model_reasoning(text: &str) -> String {
                 let end = start + rel_end + close.len();
                 cleaned.replace_range(start..end, "");
             } else {
-                cleaned.truncate(start);
+                let before = cleaned[..start].trim();
+                if !before.is_empty() {
+                    cleaned = before.to_string();
+                } else {
+                    cleaned.truncate(start);
+                }
                 break;
             }
         }
     }
 
-    cleaned.trim().to_string()
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() && !text.trim().is_empty() {
+        recover_text_after_unclosed_reasoning(text)
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// When the model stops mid-`think` block, keep any answer after a closed block or before the tag.
+fn recover_text_after_unclosed_reasoning(text: &str) -> String {
+    const THINK_CLOSE: &str = concat!("<", "/", "think", ">");
+    const REDACTED_CLOSE: &str = concat!("<", "/", "redacted_thinking", ">");
+    for close in [THINK_CLOSE, REDACTED_CLOSE] {
+        if let Some(idx) = text.rfind(close) {
+            let rest = text[idx + close.len()..].trim();
+            if !rest.is_empty() {
+                return rest.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn format_local_custom_skill_direct_user_message(skill: &str, raw: &str) -> String {
+    format!("{}\n\n---\n\nDictation:\n{}", skill.trim(), raw.trim())
+}
+
+fn strip_llm_vocab_artifacts(text: &str) -> String {
+    let mut out = text.to_string();
+    const REMOVE_FRAGMENTS: &[&str] = &[
+        "<|im_start|>",
+        "",
+        "<|im_start|>assistant",
+        "<|im_start|>user",
+        "<|im_start|>system",
+        "<|endoftext|>",
+        "<|end|>",
+        "<|eot_id|>",
+        "<unk>",
+        "<UNK>",
+        "{UNK]",
+        "[UNK]",
+        "▁",
+        "<0x0A>",
+    ];
+    for fragment in REMOVE_FRAGMENTS {
+        out = out.replace(fragment, "");
+    }
+    while out.contains("  ") {
+        out = out.replace("  ", " ");
+    }
+    out.trim().to_string()
+}
+
+fn preprocess_raw_llm_output(raw: &str) -> String {
+    let stripped = strip_model_reasoning(raw);
+    if let Some(final_msg) = extract_harmony_final_message(&stripped) {
+        return strip_llm_vocab_artifacts(&final_msg);
+    }
+    strip_llm_vocab_artifacts(&stripped)
+}
+
+/// GPT-OSS / Harmony-style templates: keep the `final` channel body only.
+fn extract_harmony_final_message(text: &str) -> Option<String> {
+    const FINAL_MARKER: &str = "<|channel|>final<|message|>";
+    if let Some(start) = text.find(FINAL_MARKER) {
+        let rest = text[start + FINAL_MARKER.len()..].trim_start();
+        let end = rest.find("<|").unwrap_or(rest.len());
+        let body = rest[..end].trim();
+        if !body.is_empty() {
+            return Some(body.to_string());
+        }
+    }
+    None
+}
+
+fn fallback_from_raw_llm_output(raw: &str) -> String {
+    let cleaned = preprocess_raw_llm_output(raw);
+    let strict = extract_structured_rewrite_body(&cleaned);
+    if !strict.trim().is_empty() {
+        return strict;
+    }
+    sanitize_rewrite_output_lenient(raw)
+}
+
+fn pick_sanitized_rewrite_output(raw: &str) -> String {
+    let preprocessed = preprocess_raw_llm_output(raw);
+    let strict = sanitize_rewrite_output(&preprocessed);
+    if !strict.trim().is_empty() {
+        return strict;
+    }
+    let lenient = sanitize_rewrite_output_lenient(&preprocessed);
+    if !lenient.trim().is_empty() {
+        warn!("local LLM rewrite: using lenient sanitize (strict was empty)");
+        return lenient;
+    }
+    let artifact_stripped = strip_llm_vocab_artifacts(raw);
+    if !artifact_stripped.trim().is_empty() && artifact_stripped.trim() != raw.trim() {
+        let recovered = sanitize_rewrite_output_lenient(&artifact_stripped);
+        if !recovered.trim().is_empty() {
+            warn!("local LLM rewrite: recovered text after stripping vocab artifacts");
+            return recovered;
+        }
+    }
+    String::new()
+}
+
+/// Keeps trailing text when the model stops mid-reasoning block; strips only *closed* think tags.
+fn sanitize_rewrite_output_lenient(text: &str) -> String {
+    const TAG_PAIRS: [(&str, &str); 2] = [
+        (concat!("<", "think", ">"), concat!("<", "/", "think", ">")),
+        (
+            concat!("<", "redacted_thinking", ">"),
+            concat!("<", "/", "redacted_thinking", ">"),
+        ),
+    ];
+    let mut cleaned = text.to_string();
+    for (open, close) in TAG_PAIRS {
+        while let Some(start) = cleaned.find(open) {
+            if let Some(rel_end) = cleaned[start..].find(close) {
+                let end = start + rel_end + close.len();
+                cleaned.replace_range(start..end, "");
+            } else {
+                break;
+            }
+        }
+    }
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    extract_structured_rewrite_body(trimmed)
 }
 
 fn sanitize_rewrite_output(text: &str) -> String {
@@ -648,8 +1022,81 @@ fn stronger_rewrite_prompt(mode: TextProcessingMode, base_prompt: &str) -> Strin
 fn needs_mode_retry(mode: TextProcessingMode, input: &str, output: &str) -> bool {
     match mode {
         TextProcessingMode::Optimization => needs_optimization_retry(input, output),
-        TextProcessingMode::CustomSkill => needs_stronger_rewrite(input, output),
+        TextProcessingMode::CustomSkill => needs_custom_skill_retry(input, output),
         TextProcessingMode::Original | TextProcessingMode::Basic => false,
+    }
+}
+
+/// Custom skills (e.g. translation): do not retry when output already changed script or meaning.
+fn needs_custom_skill_retry(input: &str, output: &str) -> bool {
+    if output.trim().is_empty() {
+        return true;
+    }
+    if custom_skill_transform_applied(input, output) {
+        return false;
+    }
+    needs_stronger_rewrite(input, output)
+}
+
+fn custom_skill_transform_applied(input: &str, output: &str) -> bool {
+    let input = input.trim();
+    let output = output.trim();
+    if input.is_empty() || output.is_empty() {
+        return false;
+    }
+    if cross_script_transform(input, output) {
+        return true;
+    }
+    token_jaccard_similarity(input, output) < 0.55
+}
+
+fn cross_script_transform(input: &str, output: &str) -> bool {
+    let in_cyr = cyrillic_letter_ratio(input);
+    let out_cyr = cyrillic_letter_ratio(output);
+    let in_lat = latin_letter_ratio(input);
+    let out_lat = latin_letter_ratio(output);
+    if in_cyr > 0.25 && out_lat > 0.45 && out_cyr < 0.15 {
+        return true;
+    }
+    if in_lat > 0.45 && out_cyr > 0.25 && out_lat < 0.15 {
+        return true;
+    }
+    false
+}
+
+fn cyrillic_letter_ratio(text: &str) -> f64 {
+    let mut letters = 0u32;
+    let mut cyr = 0u32;
+    for ch in text.chars() {
+        if ch.is_alphabetic() {
+            letters += 1;
+            if ('\u{0400}'..='\u{04FF}').contains(&ch) {
+                cyr += 1;
+            }
+        }
+    }
+    if letters == 0 {
+        0.0
+    } else {
+        cyr as f64 / letters as f64
+    }
+}
+
+fn latin_letter_ratio(text: &str) -> f64 {
+    let mut letters = 0u32;
+    let mut lat = 0u32;
+    for ch in text.chars() {
+        if ch.is_alphabetic() {
+            letters += 1;
+            if ch.is_ascii_alphabetic() {
+                lat += 1;
+            }
+        }
+    }
+    if letters == 0 {
+        0.0
+    } else {
+        lat as f64 / letters as f64
     }
 }
 
@@ -1105,6 +1552,15 @@ mod tests {
     use crate::text::optimization_prompt::optimization_system_prompt;
 
     #[test]
+    fn sampling_params_omitted_for_reasoning_and_gpt5_models() {
+        assert!(model_disallows_sampling_params("gpt-5.4-mini"));
+        assert!(model_disallows_sampling_params("gpt-5"));
+        assert!(model_disallows_sampling_params("o4-mini"));
+        assert!(!model_disallows_sampling_params("gpt-4.1-mini"));
+        assert!(!model_disallows_sampling_params("gpt-4o"));
+    }
+
+    #[test]
     fn optimization_uses_dedicated_prompt_and_model() {
         let config = rewrite_request_config(
             TextProcessingMode::Optimization,
@@ -1289,6 +1745,40 @@ mod tests {
         assert_eq!(
             finalize_mode_output(TextProcessingMode::CustomSkill, raw, answer),
             answer
+        );
+    }
+
+    #[test]
+    fn custom_skill_accepts_english_translation_without_retry() {
+        let raw = "привет это тестовая диктовка для перевода";
+        let en = "Hello this is a test dictation for translation";
+        assert!(custom_skill_transform_applied(raw, en));
+        assert!(!needs_custom_skill_retry(raw, en));
+        assert!(needs_custom_skill_retry(raw, raw));
+    }
+
+    #[test]
+    fn strip_llm_vocab_artifacts_removes_unk_and_chat_tokens() {
+        let raw = "<|im_start|>assistant\nHello {UNK] world[UNK]";
+        assert_eq!(
+            strip_llm_vocab_artifacts(raw),
+            "Hello world"
+        );
+    }
+
+    #[test]
+    fn pick_sanitized_recovers_after_unk_stripping() {
+        let raw = "This is fine English.{UNK]";
+        let out = pick_sanitized_rewrite_output(raw);
+        assert_eq!(out, "This is fine English.");
+    }
+
+    #[test]
+    fn extract_harmony_final_channel_body() {
+        let raw = "<|channel|>analysis<|message|>thinking...<|channel|>final<|message|>Hello world<|end|>";
+        assert_eq!(
+            extract_harmony_final_message(raw).as_deref(),
+            Some("Hello world")
         );
     }
 

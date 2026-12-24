@@ -20,6 +20,7 @@ export default defineConfig(() => ({
         toolAudioSrt: path.resolve(__dirname, "tool-audio-srt.html"),
         toolVocalSeparator: path.resolve(__dirname, "tool-vocal-separator.html"),
         toolSpeechAnalysis: path.resolve(__dirname, "tool-speech-analysis.html"),
+        toolMcpVoiceConsole: path.resolve(__dirname, "tool-mcp-voice-console.html"),
       },
     },
   },
@@ -35,7 +36,13 @@ export default defineConfig(() => ({
         }
       : undefined,
     watch: {
-      ignored: ["**/src-tauri/**"],
+      ignored: [
+        "**/src-tauri/**",
+        "**/.tools/**",
+        "**/crates/**",
+        "**/docs/**",
+        "**/todo/**",
+      ],
     },
   },
 }));

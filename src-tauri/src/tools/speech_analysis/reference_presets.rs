@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 const TWISTERS_TOML: &str = include_str!("../../../resources/speech_analysis/tongue_twisters_ru.toml");
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TongueTwisterPreset {
     pub id: String,
@@ -10,7 +10,7 @@ pub struct TongueTwisterPreset {
     pub text: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, specta::Type)]
 struct PresetsFile {
     presets: Vec<TongueTwisterPreset>,
 }

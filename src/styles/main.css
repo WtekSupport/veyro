@@ -1315,6 +1315,19 @@ body {
   gap: var(--space-md);
 }
 
+.stt-streaming-badge {
+  display: inline-block;
+  margin-bottom: 0.35rem;
+  padding: 0.15rem 0.45rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--accent-fg, #0d6efd);
+  background: color-mix(in srgb, var(--accent-fg, #0d6efd) 12%, transparent);
+  border-radius: 4px;
+}
+
 .stt-variant-spec {
   --stt-spec-grad: linear-gradient(90deg, #5ec4ff 0%, #9b7dff 52%, #e070ff 100%);
   --stt-spec-speed-grad: linear-gradient(90deg, #5ec4ff, #6a9cff);
@@ -1583,6 +1596,10 @@ select.llm-model-select option {
   min-height: calc(2 * 1.35em);
 }
 
+.local-llm-panel .llm-model-picker {
+  margin-bottom: 0;
+}
+
 .local-llm-panel,
 .local-whisper-panel {
   display: flex;
@@ -1596,6 +1613,9 @@ select.llm-model-select option {
 
 .local-llm-panel[hidden],
 .local-whisper-panel[hidden],
+[data-ai-rewrite-section][hidden],
+[data-openai-rewrite-model-panel][hidden],
+[data-noise-reduction-field][hidden],
 [data-openai-connections-section][hidden],
 [data-openai-api-key-panel][hidden],
 [data-ai-skill-field][hidden],
@@ -3243,7 +3263,8 @@ body.tool-window {
 
 #tool-audio-srt-app,
 #tool-vocal-separator-app,
-#tool-speech-analysis-app {
+#tool-speech-analysis-app,
+#tool-mcp-voice-console-app {
   box-sizing: border-box;
   height: 100vh;
   overflow: hidden;
@@ -4616,6 +4637,546 @@ body.tool-window {
   padding: 12px;
   overflow-x: hidden;
   overflow-y: auto;
+}
+
+.mcp-console-tool.voice-files-tool--with-browser {
+  height: 100%;
+}
+
+.mcp-console-tool .voice-files-sidebar {
+  min-height: 0;
+}
+
+.mcp-console-tool .mcp-console-sidebar-foot {
+  margin-top: auto;
+}
+
+.mcp-console-main {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  overflow: hidden;
+}
+
+.mcp-console-main-head {
+  flex-shrink: 0;
+}
+
+.mcp-console-feed {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  background: rgba(0, 0, 0, 0.12);
+}
+
+.mcp-console-feed-empty {
+  margin: 0;
+}
+
+.mcp-console-input-panel {
+  flex-shrink: 0;
+}
+
+.mcp-console-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mcp-console-llm-select {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.mcp-console-composer-row {
+  --mcp-composer-control-size: 2.5rem;
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.mcp-console-composer-row textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--mcp-composer-control-size);
+  max-height: 12rem;
+  height: var(--mcp-composer-control-size);
+  padding-top: 0.45rem;
+  padding-bottom: 0.45rem;
+  line-height: 1.35;
+  resize: none;
+  overflow-y: hidden;
+  box-sizing: border-box;
+}
+
+.mcp-console-run-toggle {
+  flex-shrink: 0;
+  width: var(--mcp-composer-control-size);
+  height: var(--mcp-composer-control-size);
+  border-radius: var(--radius-md);
+  color: #141414;
+  background: var(--gold-gradient);
+  border: 1px solid rgba(255, 216, 117, 0.65);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+
+.mcp-console-run-toggle:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.mcp-console-run-toggle--stop {
+  background: #dc2626;
+}
+
+.mcp-console-run-toggle--stop:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.mcp-console-run-toggle--stopping {
+  opacity: 0.72;
+  cursor: wait;
+}
+
+.mcp-console-running {
+  font-size: 0.85rem;
+  margin-top: 0.35rem;
+}
+
+.mcp-console-running--starting {
+  color: var(--text-muted, #a1a1aa);
+}
+
+.mcp-console-running--stopping {
+  color: #f59e0b;
+}
+
+.llm-heavy-warning {
+  margin-top: 0.45rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.1);
+  color: #fbbf24;
+  font-size: 0.8rem;
+  line-height: 1.35;
+}
+
+.mcp-console-feed-user {
+  align-self: flex-end;
+  max-width: min(92%, 42rem);
+  margin: 8px 0 12px;
+  padding: 10px 14px;
+  border-radius: 12px 12px 4px 12px;
+  background: var(--accent-muted, rgba(99, 102, 241, 0.15));
+  white-space: pre-wrap;
+  line-height: 1.45;
+}
+
+.mcp-console-feed-text {
+  white-space: pre-wrap;
+  line-height: 1.45;
+}
+
+.mcp-console-feed-reasoning {
+  white-space: pre-wrap;
+  font-size: 0.92em;
+  margin-bottom: 8px;
+}
+
+.mcp-console-tool-card {
+  margin: 8px 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 6px 8px;
+}
+
+.mcp-console-tool-card--error {
+  border-color: rgba(220, 38, 38, 0.45);
+}
+
+.mcp-console-tool-card--info {
+  border-color: rgba(59, 130, 246, 0.35);
+}
+
+.mcp-console-tool-summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.mcp-console-tool-summary-name {
+  font-weight: 600;
+}
+
+.mcp-console-tool-block {
+  margin-top: 8px;
+}
+
+.mcp-console-tool-block-label {
+  font-size: 0.75rem;
+  margin-bottom: 4px;
+}
+
+.mcp-console-tool-pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  margin: 0;
+  padding: 8px 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: rgba(0, 0, 0, 0.18);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  max-height: min(40vh, 240px);
+  overflow: auto;
+}
+
+.mcp-console-tool-pre--error {
+  border-color: rgba(220, 38, 38, 0.35);
+}
+
+.mcp-console-tool-pre--info {
+  border-color: rgba(59, 130, 246, 0.28);
+  background: rgba(59, 130, 246, 0.06);
+}
+
+.mcp-console-confirm-dialog {
+  width: min(540px, 94vw);
+  max-width: 540px;
+}
+
+.mcp-console-confirm-summary {
+  margin: 0 0 10px;
+  line-height: 1.4;
+}
+
+.mcp-console-confirm-tool {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mcp-console-confirm-body {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: min(45vh, 280px);
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.mcp-console-confirm-empty {
+  margin: 0 0 4px;
+  font-size: 0.9rem;
+}
+
+.mcp-console-tabs,
+.mcp-console-form-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 6px 8px 0;
+}
+
+.mcp-console-tab {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+}
+
+.mcp-console-tab--active {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.mcp-console-servers,
+.mcp-console-chats {
+  list-style: none;
+  margin: 0;
+  padding: 6px 8px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.mcp-console-chats > li.muted {
+  padding: 10px 8px;
+  font-size: 0.85rem;
+}
+
+.mcp-console-chat-row {
+  padding: 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.mcp-console-chat-row--selected {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.mcp-console-chat-main {
+  display: flex;
+  align-items: flex-start;
+  width: 100%;
+  margin: 0;
+  padding: 10px 8px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mcp-console-chat-main:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.mcp-console-chat-row--selected .mcp-console-chat-main:hover:not(:disabled) {
+  background: transparent;
+}
+
+.mcp-console-chat-main:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.mcp-console-chat-title {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+  font-size: 0.85rem;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.mcp-console-sidebar-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mcp-console-sidebar-actions {
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.mcp-console-sidebar-actions .icon-btn {
+  flex-shrink: 0;
+}
+
+.mcp-console-server-row {
+  padding: 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.mcp-console-server-row--selected {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.mcp-console-server-main {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  margin: 0;
+  padding: 10px 8px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mcp-console-server-main:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.mcp-console-server-row--selected .mcp-console-server-main:hover {
+  background: transparent;
+}
+
+.mcp-console-server-name {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.mcp-console-server-badge {
+  flex-shrink: 0;
+  min-width: 1.625rem;
+  height: 1.625rem;
+  padding: 0 6px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1;
+  color: #fff;
+}
+
+.mcp-console-server-badge--ok {
+  background: #16a34a;
+}
+
+.mcp-console-server-badge--bad {
+  background: #dc2626;
+}
+
+.mcp-console-server-badge--off {
+  background: #64748b;
+}
+
+.mcp-console-server-error {
+  margin: 0;
+  padding: 0 8px 8px;
+  font-size: 0.8125rem;
+  line-height: 1.35;
+}
+
+.mcp-console-settings-hint {
+  margin: 0 0 12px;
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
+.mcp-console-settings-profile {
+  margin: 0 0 8px;
+  font-size: 0.84rem;
+}
+
+.mcp-console-agent-settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 4px;
+}
+
+.mcp-console-agent-field span:first-child {
+  min-width: 0;
+}
+
+.mcp-console-agent-field select {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.mcp-console-agent-prompt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mcp-console-agent-prompt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.92rem;
+}
+
+.mcp-console-agent-prompt {
+  width: 100%;
+  min-height: 160px;
+  box-sizing: border-box;
+  resize: vertical;
+  font-family: inherit;
+  line-height: 1.45;
+}
+
+.mcp-console-modal {
+  max-width: 520px;
+  width: min(520px, 92vw);
+}
+
+.mcp-console-modal--wide {
+  max-width: 640px;
+  width: min(640px, 94vw);
+}
+
+.mcp-console-server-setup {
+  margin: 10px 0 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 8px 10px;
+  background: rgba(0, 0, 0, 0.12);
+}
+
+.mcp-console-server-setup-summary {
+  cursor: pointer;
+  font-size: 0.9rem;
+  font-weight: 600;
+  user-select: none;
+}
+
+.mcp-console-server-setup-body {
+  margin: 8px 0 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  font-family: inherit;
+}
+
+.mcp-console-form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.mcp-console-form-stack .field-row span {
+  min-width: 7.5rem;
+}
+
+.mcp-console-form-stack input[type="text"],
+.mcp-console-form-stack select,
+.mcp-console-form-stack textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.mcp-console-json-hint {
+  margin: 8px 0 0;
+  font-size: 0.88em;
+  line-height: 1.4;
+}
+
+.mcp-console-json-editor {
+  width: 100%;
+  min-height: 220px;
+  margin-top: 8px;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+.mcp-console-transport-section[hidden] {
+  display: none !important;
 }
 
 .voice-watch-panel {

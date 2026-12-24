@@ -9,7 +9,7 @@ use crate::transcription::local_stt_model_store::{self, variant_ram_mb};
 
 use super::system_memory::total_physical_memory_mb;
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, specta::Type, PartialEq, Eq)]
 pub struct HomemakerLocalSetup {
     pub local_stt_model: LocalSttModelKind,
     pub local_stt_family: LocalSttFamily,

@@ -4,6 +4,7 @@ pub mod capslock;
 pub mod low_level;
 pub mod manager;
 pub mod normalize;
+pub mod ptt_dispatch;
 pub mod ptt_mode;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod runtime;

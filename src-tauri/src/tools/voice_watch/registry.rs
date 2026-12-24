@@ -11,7 +11,7 @@ use crate::settings::data_storage::default_data_storage_root;
 
 pub const REGISTRY_FILE: &str = "voice-watch-registry.json";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct RegistryEntry {
     pub path: String,
     pub size: u64,
@@ -20,7 +20,7 @@ pub struct RegistryEntry {
     pub processed_at_ms: u64,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize, specta::Type)]
 struct RegistryDisk {
     entries: Vec<RegistryEntry>,
 }

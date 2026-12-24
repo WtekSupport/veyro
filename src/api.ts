@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { commands } from "./generated/bindings";
+
+export { commands } from "./generated/bindings";
 
 export type AppState =
   | "initializing"
@@ -38,7 +41,9 @@ export type SherpaSttModelKind =
   | "qwen3_asr_0_6b"
   | "qwen3_asr_1_7b"
   | "giga_am_v3_e2e_rnnt"
-  | "giga_am_v3_e2e_ctc";
+  | "giga_am_v3_e2e_ctc"
+  | "sherpa_streaming_zipformer_en"
+  | "sherpa_streaming_zipformer_ru";
 
 export type SidecarSttModelKind = "canary_qwen_2_5b" | "granite_speech_3_3_8b";
 
@@ -58,7 +63,9 @@ export type LocalSttFamily =
   | "giga_am_v3_e2e_rnnt"
   | "giga_am_v3_e2e_ctc"
   | "canary_qwen_2_5b"
-  | "granite_speech_3_3_8b";
+  | "granite_speech_3_3_8b"
+  | "sherpa_streaming_zipformer_en"
+  | "sherpa_streaming_zipformer_ru";
 
 export type LocalSttQuant =
   | "legacy"
@@ -69,7 +76,14 @@ export type LocalSttQuant =
   | "fp16"
   | "fp32";
 export type TextRewriteProvider = "openai" | "local";
-export type LlmModelKind = "qwen3_4b" | "t_lite_it21" | "qwen25_7b" | "gec08b";
+export type LlmModelKind =
+  | "qwen3_4b"
+  | "t_lite_it21"
+  | "qwen25_7b"
+  | "gec08b"
+  | "qwen36_35b_a3b"
+  | "gpt_oss_20b"
+  | "gemma4_12b";
 
 export interface StatusSnapshot {
   state: AppState;
@@ -123,10 +137,13 @@ export interface AppSettings {
   local_whisper_use_gpu: boolean;
   local_whisper_beam_size: number;
   local_sherpa_num_threads?: number;
+  streaming_stt_enabled?: boolean;
   text_rewrite_provider: TextRewriteProvider;
+  openai_rewrite_model?: string;
   local_llm_model: LlmModelKind;
   local_llm_models_dir: string | null;
   local_llm_use_gpu: boolean;
+  local_llm_n_cpu_moe: number;
   ai_rewrite_skill: string | null;
   whisper_prompt_prefix: string;
   data_storage_dir: string | null;
@@ -237,9 +254,11 @@ export interface SettingsPatch {
   local_whisper_beam_size?: number;
   local_sherpa_num_threads?: number;
   text_rewrite_provider?: TextRewriteProvider;
+  openai_rewrite_model?: string;
   local_llm_model?: LlmModelKind;
   local_llm_models_dir?: string | null;
   local_llm_use_gpu?: boolean;
+  local_llm_n_cpu_moe?: number;
   ai_rewrite_skill?: string | null;
   whisper_prompt_prefix?: string;
   data_storage_dir?: string | null;
@@ -366,6 +385,7 @@ export const EVENTS = {
   listeningStarted: "app://listening-started",
   listeningStopped: "app://listening-stopped",
   overlayListening: "app://overlay-listening",
+  sttHypothesis: "app://stt-hypothesis",
   transcriptionStarted: "app://transcription-started",
   transcriptionCompleted: "app://transcription-completed",
   injectionCompleted: "app://injection-completed",
@@ -396,6 +416,8 @@ export const EVENTS = {
   diarizationModelDownloadProgress: "app://diarization-model-download-progress",
   speechAnalysisProgress: "app://speech-analysis-progress",
   speechAnalysisWindowReady: "app://speech-analysis-window-ready",
+  mcpVoiceConsoleWindowReady: "app://mcp-voice-console-window-ready",
+  mcpServerStatusChanged: "app://mcp-server-status-changed",
 } as const;
 
 export type VoiceFileProgressPhase =
@@ -465,6 +487,7 @@ export interface LocalSttFamilyInfo {
   engine: LocalSttEngine;
   quants: LocalSttQuant[];
   name_i18n_key: string;
+  plate_i18n_key: string;
 }
 
 export interface LocalSttVariantInfo {
@@ -482,6 +505,13 @@ export interface LocalSttVariantInfo {
   speed_tier: number;
   accuracy_tier: number;
   features_i18n_key: string;
+  supports_native_streaming: boolean;
+}
+
+export interface LocalSttStreamingCapabilitySnapshot {
+  enabled: boolean;
+  variantSupportsStreaming: boolean;
+  sessionActive: boolean;
 }
 
 export interface WhisperModelInfo {
@@ -740,6 +770,10 @@ export function localSttModelKindForFamily(family: LocalSttFamily): LocalSttMode
       return "canary_qwen_2_5b";
     case "granite_speech_3_3_8b":
       return "granite_speech_3_3_8b";
+    case "sherpa_streaming_zipformer_en":
+      return "sherpa_streaming_zipformer_en";
+    case "sherpa_streaming_zipformer_ru":
+      return "sherpa_streaming_zipformer_ru";
     default:
       return "base";
   }
@@ -751,7 +785,9 @@ export function isSherpaSttModel(model: LocalSttModelKind): boolean {
     model === "qwen3_asr_0_6b" ||
     model === "qwen3_asr_1_7b" ||
     model === "giga_am_v3_e2e_rnnt" ||
-    model === "giga_am_v3_e2e_ctc"
+    model === "giga_am_v3_e2e_ctc" ||
+    model === "sherpa_streaming_zipformer_en" ||
+    model === "sherpa_streaming_zipformer_ru"
   );
 }
 
@@ -783,6 +819,12 @@ export function localSttFamilyFromModel(model: LocalSttModelKind): LocalSttFamil
   }
   if (model === "granite_speech_3_3_8b") {
     return "granite_speech_3_3_8b";
+  }
+  if (model === "sherpa_streaming_zipformer_en") {
+    return "sherpa_streaming_zipformer_en";
+  }
+  if (model === "sherpa_streaming_zipformer_ru") {
+    return "sherpa_streaming_zipformer_ru";
   }
   return "whisper_base";
 }
@@ -864,6 +906,9 @@ export interface LlmModelInfo {
   exists: boolean;
   size_mb: number;
   selected: boolean;
+  settings_name_i18n_key: string;
+  plate_i18n_key: string;
+  uses_moe_cpu_layer_offload: boolean;
 }
 
 export interface LlmModelStatus {
@@ -1356,6 +1401,10 @@ export async function getSubtitleSttCapability(): Promise<SubtitleSttCapability>
   return invoke<SubtitleSttCapability>("get_subtitle_stt_capability");
 }
 
+export async function getLocalSttStreamingCapability(): Promise<LocalSttStreamingCapabilitySnapshot> {
+  return invoke<LocalSttStreamingCapabilitySnapshot>("get_local_stt_streaming_capability");
+}
+
 export async function transcribeAudioToSrt(
   path: string,
   options: AudioSrtOptions,
@@ -1383,6 +1432,15 @@ export async function saveSubtitleFile(
 
 export async function pickSubtitleSavePath(defaultName: string): Promise<string | null> {
   return invoke<string | null>("pick_subtitle_save_path", { defaultName });
+}
+
+export type SrtPreviewCue = import("./generated/bindings").SrtPreviewCueDto;
+
+export async function parseSrtPreview(
+  text: string,
+  globalOffsetMs: number,
+): Promise<SrtPreviewCue[]> {
+  return commands.parseSrtPreview(text, globalOffsetMs);
 }
 
 export async function copyTextToClipboard(text: string): Promise<void> {
@@ -1862,6 +1920,307 @@ export function buildSpeechAnalysisCache(
   };
 }
 
+export type McpTransportKind = "stdio" | "http" | "sse";
+export type McpServerStatus = "off" | "connecting" | "connected" | "error";
+export type ConfirmMode = "auto" | "always" | "never";
+export type McpAgentLlmKind = "openai" | "local";
+export type RunStatus = "running" | "done" | "error" | "aborted";
+
+export interface ServerConfig {
+  id: string;
+  name: string;
+  transport: McpTransportKind;
+  command?: string | null;
+  args: string[];
+  envKeys: string[];
+  cwd?: string | null;
+  url?: string | null;
+  headerKeys: string[];
+  enabled: boolean;
+  confirmMode: ConfirmMode;
+  disabledTools: string[];
+}
+
+export interface McpServerListItem {
+  id: string;
+  name: string;
+  transport: McpTransportKind;
+  command?: string | null;
+  args: string[];
+  envKeys: string[];
+  cwd?: string | null;
+  url?: string | null;
+  headerKeys: string[];
+  enabled: boolean;
+  confirmMode: ConfirmMode;
+  disabledTools: string[];
+  status: McpServerStatus;
+  statusMessage?: string | null;
+  toolCount: number;
+}
+
+export interface SecretPairInput {
+  key: string;
+  value?: string | null;
+}
+
+export interface McpServerSetupGuide {
+  guideId: string;
+}
+
+export interface ServerConfigInput {
+  name: string;
+  transport: McpTransportKind;
+  command?: string | null;
+  args: string[];
+  env: SecretPairInput[];
+  cwd?: string | null;
+  url?: string | null;
+  headers: SecretPairInput[];
+  enabled: boolean;
+  confirmMode: ConfirmMode;
+  disabledTools: string[];
+}
+
+export interface McpAgentLlmOption {
+  id: string;
+  label: string;
+  kind: McpAgentLlmKind;
+  modelKind?: string | null;
+  /** False for rewrite/grammar locals (shown disabled in MCP UI). */
+  mcpAgentCapable?: boolean;
+}
+
+export interface McpConsoleSettings {
+  systemPrompt: string;
+  maxSteps: number;
+  openaiModel: string;
+  autoSubmitEnabled: boolean;
+  autoSubmitPauseMs: number;
+  focusHotkey: string;
+  toolCallTimeoutSec: number;
+  connectTimeoutSec: number;
+  toolConsentGranted?: boolean;
+}
+
+export interface McpAgentRecommendedProfile {
+  maxSteps: number;
+  openaiModel: string;
+  systemPrompt: string;
+}
+
+export interface McpConsoleSettingsResponse extends McpConsoleSettings {
+  usingModelDefaults: boolean;
+  recommended: McpAgentRecommendedProfile;
+}
+
+export type McpRunEvent =
+  | { type: "text"; delta: string }
+  | { type: "reasoning"; delta: string }
+  | {
+      type: "tool_call";
+      id: string;
+      server: string;
+      tool: string;
+      args: unknown;
+    }
+  | {
+      type: "tool_result";
+      id: string;
+      ok: boolean;
+      content: unknown;
+      ms: number;
+      feed_tone?: "success" | "error" | "info";
+    }
+  | {
+      type: "confirm_request";
+      id: string;
+      server: string;
+      tool: string;
+      args: unknown;
+    }
+  | { type: "error"; message: string }
+  | { type: "done" };
+
+export interface McpChatSummary {
+  id: string;
+  title: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  llmOptionId: string;
+}
+
+export interface McpChatDetail extends McpChatSummary {
+  feed: unknown;
+}
+
+export interface RunSummary {
+  id: string;
+  prompt: string;
+  createdAtMs: number;
+  status: RunStatus;
+  serverIds: string[];
+  llmOptionId: string;
+  finalText?: string | null;
+}
+
+export async function openMcpVoiceConsoleToolWindow(): Promise<void> {
+  return invoke<void>("open_mcp_voice_console_tool_window");
+}
+
+export async function openMcpVoiceConsoleToolWindowAndWaitReady(): Promise<void> {
+  const timeoutMs = 20_000;
+  let settled = false;
+  let finishReady: () => void = () => {};
+  const readyPromise = new Promise<void>((resolve) => {
+    finishReady = () => {
+      if (!settled) {
+        settled = true;
+        resolve();
+      }
+    };
+  });
+  const timer = window.setTimeout(finishReady, timeoutMs);
+  const unlisten = await listen(EVENTS.mcpVoiceConsoleWindowReady, () => {
+    window.clearTimeout(timer);
+    finishReady();
+  });
+  try {
+    await openMcpVoiceConsoleToolWindow();
+    await readyPromise;
+  } finally {
+    window.clearTimeout(timer);
+    void unlisten();
+  }
+}
+
+export async function listMcpServers(): Promise<McpServerListItem[]> {
+  return invoke<McpServerListItem[]>("list_mcp_servers");
+}
+
+export async function resolveMcpServerSetupGuide(
+  input: ServerConfigInput,
+): Promise<McpServerSetupGuide> {
+  return invoke<McpServerSetupGuide>("resolve_mcp_server_setup_guide", { input });
+}
+
+export async function reconnectMcpServers(): Promise<void> {
+  return invoke<void>("reconnect_mcp_servers");
+}
+
+export async function addMcpServer(input: ServerConfigInput): Promise<ServerConfig> {
+  return invoke<ServerConfig>("add_mcp_server", { input });
+}
+
+export async function updateMcpServer(
+  id: string,
+  input: ServerConfigInput,
+): Promise<ServerConfig> {
+  return invoke<ServerConfig>("update_mcp_server", { id, input });
+}
+
+export async function deleteMcpServer(id: string): Promise<void> {
+  return invoke<void>("delete_mcp_server", { id });
+}
+
+export async function setMcpServerEnabled(id: string, enabled: boolean): Promise<void> {
+  return invoke<void>("set_mcp_server_enabled", { id, enabled });
+}
+
+export async function importMcpServers(json: string): Promise<ServerConfig[]> {
+  return invoke<ServerConfig[]>("import_mcp_servers_command", { json });
+}
+
+export async function listMcpAgentLlmOptions(): Promise<McpAgentLlmOption[]> {
+  return invoke<McpAgentLlmOption[]>("list_mcp_agent_llm_options");
+}
+
+export async function getMcpConsoleSettings(
+  llmOptionId: string,
+): Promise<McpConsoleSettingsResponse> {
+  return invoke<McpConsoleSettingsResponse>("get_mcp_console_settings", {
+    llmOptionId,
+  });
+}
+
+export async function saveMcpConsoleSettings(
+  llmOptionId: string,
+  settings: McpConsoleSettings,
+): Promise<void> {
+  return invoke<void>("save_mcp_console_settings", { llmOptionId, settings });
+}
+
+export async function createMcpChat(
+  title: string,
+  llmOptionId: string,
+): Promise<McpChatSummary> {
+  return invoke<McpChatSummary>("create_mcp_chat", { title, llmOptionId });
+}
+
+export async function listMcpChats(): Promise<McpChatSummary[]> {
+  return invoke<McpChatSummary[]>("list_mcp_chats");
+}
+
+export async function getMcpChat(chatId: string): Promise<McpChatDetail> {
+  return invoke<McpChatDetail>("get_mcp_chat", { chatId });
+}
+
+export async function deleteMcpChat(chatId: string): Promise<void> {
+  return invoke<void>("delete_mcp_chat", { chatId });
+}
+
+export async function saveMcpChatFeed(
+  chatId: string,
+  feed: unknown,
+): Promise<void> {
+  return invoke<void>("save_mcp_chat_feed", { chatId, feed });
+}
+
+export async function listMcpRuns(limit?: number): Promise<RunSummary[]> {
+  return invoke<RunSummary[]>("list_mcp_runs", { limit });
+}
+
+export async function getMcpRunEvents(runId: string): Promise<McpRunEvent[]> {
+  return invoke<McpRunEvent[]>("get_mcp_run_events", { runId });
+}
+
+export async function deleteMcpRun(runId: string): Promise<void> {
+  return invoke<void>("delete_mcp_run", { runId });
+}
+
+export async function clearMcpRuns(): Promise<void> {
+  return invoke<void>("clear_mcp_runs");
+}
+
+export async function startMcpRun(
+  chatId: string,
+  prompt: string,
+  llmOptionId: string,
+  onEvent: import("@tauri-apps/api/core").Channel<McpRunEvent>,
+): Promise<void> {
+  return invoke<void>("start_mcp_run", {
+    chatId,
+    prompt,
+    llmOptionId,
+    onEvent,
+  });
+}
+
+export async function abortMcpRun(): Promise<void> {
+  return invoke<void>("abort_mcp_run");
+}
+
+export async function isMcpRunActive(): Promise<boolean> {
+  return invoke<boolean>("is_mcp_run_active");
+}
+
+export async function confirmMcpToolCall(
+  callId: string,
+  allow: boolean,
+): Promise<void> {
+  return invoke<void>("confirm_mcp_tool_call", { callId, allow });
+}
+
 export async function openSpeechAnalysisToolWindow(): Promise<void> {
   return invoke<void>("open_speech_analysis_tool_window");
 }
@@ -1917,6 +2276,7 @@ export interface SpeechModelStatusDto {
   sizeMb: number;
   status: SpeechAnalysisModelInstallStatus;
   failedMessageKey?: string | null;
+  plateI18nKey: string;
 }
 
 export interface SpeechAnalysisPlanDto {

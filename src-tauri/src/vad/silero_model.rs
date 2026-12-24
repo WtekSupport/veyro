@@ -24,7 +24,7 @@ pub const APPROX_DOWNLOAD_MB: u32 = 3;
 const DEFAULT_MODEL_URL: &str =
     "https://github.com/snakers4/silero-vad/raw/v6.2.1/src/silero_vad/data/silero_vad.onnx";
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, specta::Type)]
 pub struct SileroVadModelStatus {
     pub path: String,
     pub exists: bool,

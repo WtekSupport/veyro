@@ -29,7 +29,7 @@ use super::shared::{
     validate_tool_file_path,
 };
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct VocalSeparatorInvokeOptions {
     #[serde(default)]
@@ -42,7 +42,7 @@ pub struct VocalSeparatorInvokeOptions {
     pub normalize: Option<bool>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct VocalSeparatorResult {
     pub file_name: String,
@@ -52,14 +52,14 @@ pub struct VocalSeparatorResult {
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct InstrumentStemResult {
     pub name: String,
     pub path: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SplitInstrumentalResult {
     pub file_name: String,

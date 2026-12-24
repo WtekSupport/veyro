@@ -560,6 +560,24 @@ pub struct LocalWhisperProvider {
     cancel: CancellationToken,
 }
 
+async fn run_whisper_on_std_thread<F, T>(work: F) -> Result<T, TranscriptionError>
+where
+    F: FnOnce() -> Result<T, TranscriptionError> + Send + 'static,
+    T: Send + 'static,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("whisper-stt".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            let _ = tx.send(work());
+        })
+        .map_err(|error| TranscriptionError::InferenceFailed(error.to_string()))?;
+
+    rx.await
+        .map_err(|_| TranscriptionError::InferenceFailed("whisper worker dropped".to_string()))?
+}
+
 impl LocalWhisperProvider {
     pub fn new(model_path: PathBuf, config: LocalWhisperConfig, cancel: CancellationToken) -> Self {
         Self {
@@ -592,7 +610,7 @@ impl TranscriptionProvider for LocalWhisperProvider {
         let cancel = self.cancel.clone();
         let dictionary_path = options.dictionary_path.clone();
 
-        tokio::task::spawn_blocking(move || {
+        run_whisper_on_std_thread(move || {
             if cancel.is_cancelled() {
                 return Err(TranscriptionError::Cancelled);
             }
@@ -601,7 +619,6 @@ impl TranscriptionProvider for LocalWhisperProvider {
             model.transcribe(&audio, &options, &dictionary)
         })
         .await
-        .map_err(|error| TranscriptionError::InferenceFailed(error.to_string()))?
     }
 
     async fn prewarm(&self) -> Result<(), TranscriptionError> {
@@ -612,24 +629,22 @@ impl TranscriptionProvider for LocalWhisperProvider {
         let model = Arc::clone(&self.model);
         let cancel = self.cancel.clone();
 
-        tokio::task::spawn_blocking(move || {
+        run_whisper_on_std_thread(move || {
             if cancel.is_cancelled() {
                 return Err(TranscriptionError::Cancelled);
             }
             model.prewarm()
         })
         .await
-        .map_err(|error| TranscriptionError::InferenceFailed(error.to_string()))?
     }
 
     async fn unload(&self) -> Result<(), TranscriptionError> {
         let model = Arc::clone(&self.model);
-        tokio::task::spawn_blocking(move || {
+        run_whisper_on_std_thread(move || {
             model.unload();
             Ok(())
         })
         .await
-        .map_err(|error| TranscriptionError::InferenceFailed(error.to_string()))?
     }
 
     fn is_model_loaded(&self) -> bool {

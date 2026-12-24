@@ -28,12 +28,13 @@ impl ActivityLevel {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct ActivityLogEntry {
     pub timestamp_ms: u64,
     pub level: String,
     pub message_key: String,
     #[serde(default)]
+    #[specta(type = std::collections::HashMap<String, String>)]
     pub message_args: Value,
 }
 

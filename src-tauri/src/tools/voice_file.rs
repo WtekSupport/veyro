@@ -19,7 +19,7 @@ use super::shared::{
     tool_transcriber, ToolsTranscriptionGuard, STT_SELECT_LANGUAGE_ERROR, validate_tool_file_path,
 };
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceFileOptions {
     #[serde(default)]
@@ -32,7 +32,7 @@ pub struct VoiceFileOptions {
     pub skip_language_prompt: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceFileTranscriptionResult {
     pub file_name: String,

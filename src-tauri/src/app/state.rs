@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum AppState {
     Initializing,
@@ -61,10 +61,13 @@ impl AppState {
                 | (Processing, Ready)
                 | (Processing, Error)
                 | (Processing, NetworkUnavailable)
+                | (Transcribing, Processing)
                 | (Transcribing, Injecting)
                 | (Transcribing, Ready)
+                | (Transcribing, Listening)
                 | (Transcribing, Error)
                 | (Transcribing, NetworkUnavailable)
+                | (Injecting, Processing)
                 | (Injecting, Ready)
                 | (Injecting, Error)
                 | (Error, Ready)
@@ -79,7 +82,7 @@ impl AppState {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct StatusSnapshot {
     pub state: AppState,
     pub enabled: bool,
@@ -94,7 +97,7 @@ pub struct StatusSnapshot {
     pub injection_backend: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct DiagnosticsSnapshot {
     pub state: AppState,
     pub audio_running: bool,

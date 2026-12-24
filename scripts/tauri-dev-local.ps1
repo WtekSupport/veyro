@@ -56,6 +56,7 @@ if (Test-Path (Join-Path $cmakeBin "cmake.exe")) {
 }
 
 & (Join-Path $PSScriptRoot "ensure-rust-path.ps1")
+. (Join-Path $PSScriptRoot "ensure-libclang.ps1")
 
 $cargoExe = Get-Command cargo -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
 if (-not $cargoExe) {
@@ -76,18 +77,23 @@ function Stop-VeyroDevBuildProcesses {
     Start-Sleep -Seconds 2
 }
 . (Join-Path $PSScriptRoot "resolve-local-features.ps1")
+. (Join-Path $PSScriptRoot "prune-cargo-target.ps1")
 $features = Resolve-LocalFeatures -RepoRoot $repoRoot
 $cargoJobs = Set-LlamaCppBuildParallelism -RepoRoot $repoRoot
+Invoke-VeyroCargoTargetPrune -RepoRoot $repoRoot -DevSession
 $cmakeParallel = Get-CmakeBuildParallelism
 
-if ($null -eq $env:VEYRO_CARGO_INCREMENTAL -and ($IsWindows -or $env:OS -like "*Windows*")) {
-    $env:CARGO_INCREMENTAL = "0"
-}
+Set-VeyroCargoIncrementalDefault
+Enable-VeyroDevFastLink
 
 Write-Host "Dev: target=$($env:CARGO_TARGET_DIR) | cargo=$cargoExe | features=$features | log=$devLog"
 
 $featureArgs = Get-CargoFeatureArgs -Features $features
 Enable-DiarizationBlasLink -RepoRoot $repoRoot -Features $features
+
+if ($features -match "silero-te") {
+    & (Join-Path $PSScriptRoot "ensure-libtorch.ps1") -RepoRoot $repoRoot
+}
 
 function Invoke-DevCargoBuild {
     Push-Location (Join-Path $repoRoot "src-tauri")
@@ -149,6 +155,12 @@ if ($features -match "silero-te") {
 
 $nodeExe = (Get-Command node -ErrorAction Stop).Source
 $devConfig = Join-Path $repoRoot "src-tauri/tauri.dev.conf.json"
+Write-Host ""
+Write-Host "Stopping stale veyro/cargo from a prior dev session..."
+Stop-VeyroDevBuildProcesses
+Write-Host "Veyro dev: debug build opens the settings window (Vite http://localhost:1420)."
+Write-Host "Tray icon remains available. Use the elevated PowerShell window for cargo logs."
+Write-Host ""
 & $nodeExe $tauriJs dev --config $devConfig --features $features -- -j $cargoJobs
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE

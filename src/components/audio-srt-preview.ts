@@ -1,13 +1,23 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
-import type { AudioSrtCueWord, AudioSrtSpeakerInfo } from "../api";
 import {
-  formatPreviewClock,
-  formatSrtClock,
-  parseSrt,
-  type ParsedSrtCue,
-} from "../lib/parse-srt";
+  parseSrtPreview,
+  type AudioSrtCueWord,
+  type AudioSrtSpeakerInfo,
+  type SrtPreviewCue,
+} from "../api";
 import { t } from "../i18n";
 import { escapeHtml } from "../lib/html";
+
+/** Short mm:ss clock for the audio player (not SRT timestamp syntax). */
+function formatPreviewClock(ms: number): string {
+  const value = Math.max(0, Math.floor(ms));
+  const minutes = Math.floor(value / 60_000);
+  const seconds = Math.floor((value % 60_000) / 1_000);
+  const millis = value % 1_000;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${String(millis).padStart(3, "0").slice(0, 2)}`;
+}
+
+type PreviewCue = SrtPreviewCue & { speakerId?: number | null };
 
 export const AUDIO_SRT_SPEAKER_COLOR_COUNT = 8;
 
@@ -229,7 +239,10 @@ export function createAudioSrtPreview(): AudioSrtPreviewController & {
   const timeEl = root.querySelector<HTMLElement>("[data-time]")!;
   const audio = root.querySelector<HTMLAudioElement>("[data-audio]")!;
 
-  let cues: ParsedSrtCue[] = [];
+  let cues: PreviewCue[] = [];
+  let parseCacheKey = "";
+  let parseDebounceId: ReturnType<typeof setTimeout> | null = null;
+  let pendingCueSpeakerIds: Array<number | null> = [];
   let speakers: AudioSrtSpeakerInfo[] = [];
   let onSpeakerBadgeClick: AudioSrtPreviewUpdate["onSpeakerBadgeClick"];
   let loadedPath: string | null = null;
@@ -249,7 +262,7 @@ export function createAudioSrtPreview(): AudioSrtPreviewController & {
 
   const currentMs = (): number => audio.currentTime * 1000;
 
-  const activeCue = (timeMs: number): ParsedSrtCue | null => {
+  const activeCue = (timeMs: number): PreviewCue | null => {
     for (const cue of cues) {
       if (timeMs >= cue.startMs && timeMs < cue.endMs) {
         return cue;
@@ -284,8 +297,8 @@ export function createAudioSrtPreview(): AudioSrtPreviewController & {
       block.style.width = `${width}%`;
       const speakerLabel = labelForSpeaker(cue.speakerId);
       block.title = speakerLabel
-        ? `${speakerLabel} · ${formatSrtClock(cue.startMs)} --> ${formatSrtClock(cue.endMs)}`
-        : `${formatSrtClock(cue.startMs)} --> ${formatSrtClock(cue.endMs)}`;
+        ? `${speakerLabel} · ${cue.startSrt} --> ${cue.endSrt}`
+        : `${cue.startSrt} --> ${cue.endSrt}`;
       block.dataset.cueStart = String(cue.startMs);
       applyCueSpeakerColor(block, cue.speakerId);
       block.addEventListener("click", (event) => {
@@ -307,7 +320,7 @@ export function createAudioSrtPreview(): AudioSrtPreviewController & {
     });
   };
 
-  const highlightActiveWords = (timeMs: number, cue: ParsedSrtCue | null): void => {
+  const highlightActiveWords = (timeMs: number, cue: PreviewCue | null): void => {
     if (!karaokeHighlight || !cue) {
       return;
     }
@@ -378,7 +391,7 @@ export function createAudioSrtPreview(): AudioSrtPreviewController & {
       }
 
       const metaText = document.createElement("span");
-      metaText.textContent = `#${cue.index} · ${formatSrtClock(cue.startMs)} --> ${formatSrtClock(cue.endMs)}`;
+      metaText.textContent = `#${cue.index} · ${cue.startSrt} --> ${cue.endSrt}`;
       subtitleMetaEl.appendChild(metaText);
     }
 
@@ -499,6 +512,59 @@ export function createAudioSrtPreview(): AudioSrtPreviewController & {
     syncChrome();
   });
 
+  const applySpeakerIds = (cueSpeakerIds: Array<number | null>): void => {
+    if (cueSpeakerIds.length === 0) {
+      return;
+    }
+    cues.forEach((cue, index) => {
+      cue.speakerId = cueSpeakerIds[index] ?? null;
+    });
+  };
+
+  let pendingParseText = "";
+  let pendingParseOffsetMs = 0;
+
+  const scheduleParse = (srtText: string, globalOffsetMs: number): void => {
+    pendingParseText = srtText;
+    pendingParseOffsetMs = globalOffsetMs;
+    const cacheKey = `${globalOffsetMs}\0${srtText}`;
+    if (cacheKey === parseCacheKey) {
+      applySpeakerIds(pendingCueSpeakerIds);
+      return;
+    }
+    if (parseDebounceId !== null) {
+      clearTimeout(parseDebounceId);
+    }
+    parseDebounceId = setTimeout(() => {
+      parseDebounceId = null;
+      const text = pendingParseText;
+      const offsetMs = pendingParseOffsetMs;
+      const requestKey = `${offsetMs}\0${text}`;
+      void parseSrtPreview(text, offsetMs)
+        .then((parsed) => {
+          if (`${pendingParseOffsetMs}\0${pendingParseText}` !== requestKey) {
+            return;
+          }
+          parseCacheKey = requestKey;
+          cues = parsed.map((cue) => ({ ...cue }));
+          applySpeakerIds(pendingCueSpeakerIds);
+          lastSubtitleKey = null;
+          renderTimeline();
+          syncChrome();
+        })
+        .catch(() => {
+          if (`${pendingParseOffsetMs}\0${pendingParseText}` !== requestKey) {
+            return;
+          }
+          parseCacheKey = requestKey;
+          cues = [];
+          lastSubtitleKey = null;
+          renderTimeline();
+          syncChrome();
+        });
+    }, 120);
+  };
+
   const update = (state: AudioSrtPreviewUpdate): void => {
     root.hidden = !state.visible;
     if (!state.visible) {
@@ -507,19 +573,15 @@ export function createAudioSrtPreview(): AudioSrtPreviewController & {
     }
 
     // SRT from the tool already includes global offset in timestamps — do not add twice.
+    const globalOffsetMs = 0;
     void state.globalOffsetMs;
     speakers = state.speakers ?? [];
     onSpeakerBadgeClick = state.onSpeakerBadgeClick;
     lastSubtitleKey = null;
     cueWords = state.cueWords ?? [];
     karaokeHighlight = Boolean(state.karaokeHighlight);
-    cues = parseSrt(state.srtText, 0);
-    const cueSpeakerIds = state.cueSpeakerIds ?? [];
-    if (cueSpeakerIds.length > 0) {
-      cues.forEach((cue, index) => {
-        cue.speakerId = cueSpeakerIds[index] ?? null;
-      });
-    }
+    pendingCueSpeakerIds = state.cueSpeakerIds ?? [];
+    scheduleParse(state.srtText, globalOffsetMs);
 
     if (state.audioPath && state.audioPath !== loadedPath) {
       loadedPath = state.audioPath;

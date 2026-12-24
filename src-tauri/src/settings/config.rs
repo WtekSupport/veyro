@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum WhisperModelKind {
     #[default]
@@ -73,7 +73,7 @@ pub fn local_llm_gpu_backend_label() -> &'static str {
     "cpu"
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum VadEngine {
     #[default]
@@ -104,7 +104,7 @@ pub fn vad_silero_runtime_available() -> bool {
     crate::vad::analyzer::silero_runtime_available()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum VadThresholdMode {
     #[default]
@@ -112,7 +112,7 @@ pub enum VadThresholdMode {
     Manual,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum UiMode {
     Expert,
@@ -129,14 +129,14 @@ impl UiMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum HomemakerDataStorage {
     Cloud,
     Local,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TextRewriteProvider {
     #[default]
@@ -153,7 +153,7 @@ impl TextRewriteProvider {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, Default)]
 pub enum LlmModelKind {
     #[default]
     #[serde(rename = "qwen3_4b")]
@@ -164,11 +164,29 @@ pub enum LlmModelKind {
     Qwen25_7B,
     #[serde(rename = "gec08b")]
     Gec08B,
+    #[serde(rename = "qwen36_35b_a3b")]
+    Qwen36_35bA3b,
+    #[serde(rename = "gpt_oss_20b")]
+    GptOss20b,
+    #[serde(rename = "gemma4_12b")]
+    Gemma4_12b,
+}
+
+fn default_local_llm_n_cpu_moe() -> u32 {
+    40
 }
 
 impl LlmModelKind {
-    pub fn all() -> [Self; 4] {
-        [Self::Qwen3_4B, Self::TLiteIt21, Self::Qwen25_7B, Self::Gec08B]
+    pub fn all() -> [Self; 7] {
+        [
+            Self::Qwen3_4B,
+            Self::TLiteIt21,
+            Self::Qwen25_7B,
+            Self::Gec08B,
+            Self::Qwen36_35bA3b,
+            Self::GptOss20b,
+            Self::Gemma4_12b,
+        ]
     }
 
     /// Russian-tuned ~5 GB model is offered only when the UI locale is Russian.
@@ -182,6 +200,9 @@ impl LlmModelKind {
             Self::TLiteIt21 => "T-lite-it-2.1-Q4_K_M.gguf",
             Self::Qwen25_7B => "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
             Self::Gec08B => "Qwen3.5-0.8B-GEC-KAZ-RUS-ENG.Q4_0.gguf",
+            Self::Qwen36_35bA3b => "Qwen3.6-35B-A3B-Q4_K_M.gguf",
+            Self::GptOss20b => "openai_gpt-oss-20b-Q4_K_M.gguf",
+            Self::Gemma4_12b => "gemma-4-12b-it-Q4_K_M.gguf",
         }
     }
 
@@ -191,6 +212,9 @@ impl LlmModelKind {
             Self::TLiteIt21 => "t-tech/T-lite-it-2.1-GGUF",
             Self::Qwen25_7B => "bartowski/Qwen2.5-7B-Instruct-GGUF",
             Self::Gec08B => "loqira/Qwen3.5-0.8B-GEC-KAZ-RUS-ENG",
+            Self::Qwen36_35bA3b => "bartowski/Qwen_Qwen3.6-35B-A3B-GGUF",
+            Self::GptOss20b => "bartowski/openai_gpt-oss-20b-GGUF",
+            Self::Gemma4_12b => "unsloth/gemma-4-12b-it-GGUF",
         }
     }
 
@@ -208,6 +232,9 @@ impl LlmModelKind {
             Self::TLiteIt21 => 5_000,
             Self::Qwen25_7B => 4_700,
             Self::Gec08B => 500,
+            Self::Qwen36_35bA3b => 22_300,
+            Self::GptOss20b => 11_700,
+            Self::Gemma4_12b => 7_200,
         }
     }
 
@@ -215,14 +242,102 @@ impl LlmModelKind {
         matches!(self, Self::Gec08B)
     }
 
+    /// Only large agent-tuned builds (see settings LLM «MCP» group) can run the tool loop.
+    pub fn mcp_agent_capable(self) -> bool {
+        matches!(
+            self,
+            Self::Qwen36_35bA3b | Self::GptOss20b | Self::Gemma4_12b
+        )
+    }
+
+    /// Uses `AppSettings::local_llm_n_cpu_moe` when loading (MoE expert tensors on CPU).
+    pub fn uses_moe_cpu_layer_offload(self) -> bool {
+        matches!(self, Self::Qwen36_35bA3b | Self::GptOss20b)
+    }
+
+    /// MoE ~20B on Vulkan often hard-crashes the process on load/generate; stay on CPU llama path.
+    pub fn requires_cpu_llama_load(self) -> bool {
+        matches!(self, Self::GptOss20b)
+    }
+
     /// Qwen3 hybrid models may emit chain-of-thought unless thinking is disabled.
     pub fn supports_hybrid_thinking(self) -> bool {
-        matches!(self, Self::Qwen3_4B)
+        matches!(
+            self,
+            Self::Qwen3_4B | Self::Qwen36_35bA3b | Self::TLiteIt21
+        )
+    }
+
+    /// STT postprocess / rewrite must never spend tokens on chain-of-thought.
+    pub fn disable_thinking_for_text_rewrite(self) -> bool {
+        self.supports_hybrid_thinking()
+    }
+
+    /// MCP agent steps may use reasoning on hybrid models; non-thinking-only builds stay off.
+    pub fn disable_thinking_for_mcp_agent(self) -> bool {
+        matches!(self, Self::TLiteIt21)
     }
 
     /// Smaller local models follow a shorter Optimization prompt (fits context, clearer priorities).
     pub fn prefer_compact_optimization_prompt(self) -> bool {
         matches!(self, Self::TLiteIt21 | Self::Qwen3_4B)
+    }
+
+    /// Custom-skill rewrite: put dictation in the user turn with minimal wrapping (ChatML-friendly).
+    pub fn prefer_plain_custom_skill_user_message(self) -> bool {
+        matches!(
+            self,
+            Self::Qwen25_7B | Self::Qwen3_4B | Self::TLiteIt21 | Self::GptOss20b
+        )
+    }
+
+    /// Large MoE / agent models: keep postprocess to one short completion when possible.
+    pub fn is_heavy_local_text_rewrite(self) -> bool {
+        matches!(
+            self,
+            Self::GptOss20b | Self::Qwen36_35bA3b | Self::Gemma4_12b
+        )
+    }
+
+    /// Per-completion wall clock for STT postprocess (avoids infinite purple blink on slow CPU MoE).
+    pub fn text_rewrite_completion_timeout(self) -> Option<std::time::Duration> {
+        if self.is_heavy_local_text_rewrite() {
+            Some(std::time::Duration::from_secs(90))
+        } else {
+            None
+        }
+    }
+
+    pub fn text_rewrite_max_output_tokens(self) -> u32 {
+        if self.is_heavy_local_text_rewrite() {
+            384
+        } else {
+            2048
+        }
+    }
+
+    pub fn settings_name_i18n_key(self) -> &'static str {
+        match self {
+            Self::Qwen3_4B => "settings.llmModelNameQwen3_4B",
+            Self::TLiteIt21 => "settings.llmModelNameTLiteIt21",
+            Self::Qwen25_7B => "settings.llmModelNameQwen25_7B",
+            Self::Gec08B => "settings.llmModelNameGec08B",
+            Self::Qwen36_35bA3b => "settings.llmModelNameQwen36_35bA3b",
+            Self::GptOss20b => "settings.llmModelNameGptOss20b",
+            Self::Gemma4_12b => "settings.llmModelNameGemma4_12b",
+        }
+    }
+
+    pub fn plate_i18n_key(self) -> &'static str {
+        match self {
+            Self::Qwen3_4B => "status.modelLlmQwen3_4B",
+            Self::TLiteIt21 => "status.modelLlmTLiteIt21",
+            Self::Qwen25_7B => "status.modelLlmQwen25_7B",
+            Self::Gec08B => "status.modelLlmGec08B",
+            Self::Qwen36_35bA3b => "status.modelLlmQwen36_35bA3b",
+            Self::GptOss20b => "status.modelLlmGptOss20b",
+            Self::Gemma4_12b => "status.modelLlmGemma4_12b",
+        }
     }
 
     pub fn as_str(self) -> &'static str {
@@ -231,6 +346,9 @@ impl LlmModelKind {
             Self::TLiteIt21 => "t_lite_it21",
             Self::Qwen25_7B => "qwen25_7b",
             Self::Gec08B => "gec08b",
+            Self::Qwen36_35bA3b => "qwen36_35b_a3b",
+            Self::GptOss20b => "gpt_oss_20b",
+            Self::Gemma4_12b => "gemma4_12b",
         }
     }
 }
@@ -274,7 +392,7 @@ impl WhisperModelKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum InjectionMode {
     Paste,
@@ -283,7 +401,7 @@ pub enum InjectionMode {
     Auto,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum UiLocale {
     #[default]
@@ -291,7 +409,7 @@ pub enum UiLocale {
     Ru,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TextProcessingMode {
     Original,
@@ -320,7 +438,11 @@ impl TextProcessingMode {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+fn default_openai_rewrite_model() -> String {
+    "gpt-4.1-mini".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(default)]
 pub struct AppSettings {
     pub enabled: bool,
@@ -371,13 +493,20 @@ pub struct AppSettings {
     pub local_whisper_use_gpu: bool,
     #[serde(default = "default_local_sherpa_num_threads")]
     pub local_sherpa_num_threads: u32,
+    /// Live word-by-word hypothesis for models that support native streaming STT.
+    #[serde(default = "default_streaming_stt_enabled")]
+    pub streaming_stt_enabled: bool,
     #[serde(default)]
     pub local_whisper_gpu_autodetected: bool,
     pub local_whisper_beam_size: u8,
     pub text_rewrite_provider: TextRewriteProvider,
+    #[serde(default = "default_openai_rewrite_model")]
+    pub openai_rewrite_model: String,
     pub local_llm_model: LlmModelKind,
     pub local_llm_models_dir: Option<String>,
     pub local_llm_use_gpu: bool,
+    #[serde(default = "default_local_llm_n_cpu_moe")]
+    pub local_llm_n_cpu_moe: u32,
     #[serde(default)]
     pub local_llm_gpu_autodetected: bool,
     pub ai_rewrite_skill: Option<String>,
@@ -523,6 +652,10 @@ fn default_llm_idle_unload_sec() -> u32 {
     90
 }
 
+fn default_streaming_stt_enabled() -> bool {
+    true
+}
+
 fn default_local_sherpa_num_threads() -> u32 {
     std::thread::available_parallelism()
         .map(|count| count.get() as u32)
@@ -556,12 +689,15 @@ impl Default for AppSettings {
             local_stt_model: crate::settings::LocalSttModelKind::WhisperBase,
             local_whisper_use_gpu: whisper_gpu_compiled(),
             local_sherpa_num_threads: default_local_sherpa_num_threads(),
+            streaming_stt_enabled: default_streaming_stt_enabled(),
             local_whisper_gpu_autodetected: false,
             local_whisper_beam_size: 1,
             text_rewrite_provider: TextRewriteProvider::Openai,
+            openai_rewrite_model: default_openai_rewrite_model(),
             local_llm_model: LlmModelKind::Qwen3_4B,
             local_llm_models_dir: None,
             local_llm_use_gpu: local_llm_gpu_compiled(),
+            local_llm_n_cpu_moe: default_local_llm_n_cpu_moe(),
             local_llm_gpu_autodetected: false,
             ai_rewrite_skill: None,
             whisper_prompt_prefix: String::new(),
@@ -939,7 +1075,7 @@ fn idle_unload_duration(sec: u32) -> Option<std::time::Duration> {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
 pub struct SettingsPatch {
     pub enabled: Option<bool>,
     pub global_hotkey: Option<String>,
@@ -958,6 +1094,7 @@ pub struct SettingsPatch {
         serialize_with = "crate::settings::patch_nullable::serialize",
         deserialize_with = "crate::settings::patch_nullable::deserialize"
     )]
+    #[specta(type = Option<String>)]
     pub microphone_device: Option<Option<String>>,
     pub capture_source: Option<crate::audio::CaptureSourceKind>,
     #[serde(
@@ -966,6 +1103,7 @@ pub struct SettingsPatch {
         serialize_with = "crate::settings::patch_nullable::serialize",
         deserialize_with = "crate::settings::patch_nullable::deserialize"
     )]
+    #[specta(type = Option<u32>)]
     pub loopback_app_pid: Option<Option<u32>>,
     #[serde(
         default,
@@ -973,6 +1111,7 @@ pub struct SettingsPatch {
         serialize_with = "crate::settings::patch_nullable::serialize",
         deserialize_with = "crate::settings::patch_nullable::deserialize"
     )]
+    #[specta(type = Option<String>)]
     pub loopback_app_name: Option<Option<String>>,
     #[serde(
         default,
@@ -980,6 +1119,7 @@ pub struct SettingsPatch {
         serialize_with = "crate::settings::patch_nullable::serialize",
         deserialize_with = "crate::settings::patch_nullable::deserialize"
     )]
+    #[specta(type = Option<String>)]
     pub language: Option<Option<String>>,
     pub transcription_provider: Option<String>,
     pub transcription_model: Option<String>,
@@ -989,6 +1129,7 @@ pub struct SettingsPatch {
         serialize_with = "crate::settings::patch_nullable::serialize",
         deserialize_with = "crate::settings::patch_nullable::deserialize"
     )]
+    #[specta(type = Option<String>)]
     pub local_whisper_models_dir: Option<Option<String>>,
     pub local_stt_family: Option<crate::settings::LocalSttFamily>,
     pub local_stt_quant: Option<crate::settings::LocalSttQuant>,
@@ -997,7 +1138,9 @@ pub struct SettingsPatch {
     pub local_whisper_use_gpu: Option<bool>,
     pub local_whisper_beam_size: Option<u8>,
     pub local_sherpa_num_threads: Option<u32>,
+    pub streaming_stt_enabled: Option<bool>,
     pub text_rewrite_provider: Option<TextRewriteProvider>,
+    pub openai_rewrite_model: Option<String>,
     pub local_llm_model: Option<LlmModelKind>,
     #[serde(
         default,
@@ -1005,14 +1148,17 @@ pub struct SettingsPatch {
         serialize_with = "crate::settings::patch_nullable::serialize",
         deserialize_with = "crate::settings::patch_nullable::deserialize"
     )]
+    #[specta(type = Option<String>)]
     pub local_llm_models_dir: Option<Option<String>>,
     pub local_llm_use_gpu: Option<bool>,
+    pub local_llm_n_cpu_moe: Option<u32>,
     #[serde(
         default,
         skip_serializing_if = "crate::settings::patch_nullable::is_absent",
         serialize_with = "crate::settings::patch_nullable::serialize",
         deserialize_with = "crate::settings::patch_nullable::deserialize"
     )]
+    #[specta(type = Option<String>)]
     pub ai_rewrite_skill: Option<Option<String>>,
     pub whisper_prompt_prefix: Option<String>,
     #[serde(
@@ -1021,6 +1167,7 @@ pub struct SettingsPatch {
         serialize_with = "crate::settings::patch_nullable::serialize",
         deserialize_with = "crate::settings::patch_nullable::deserialize"
     )]
+    #[specta(type = Option<String>)]
     pub data_storage_dir: Option<Option<String>>,
     #[serde(
         default,
@@ -1028,6 +1175,7 @@ pub struct SettingsPatch {
         serialize_with = "crate::settings::patch_nullable::serialize",
         deserialize_with = "crate::settings::patch_nullable::deserialize"
     )]
+    #[specta(type = Option<String>)]
     pub transcription_dictionary_path: Option<Option<String>>,
     pub audio_preprocess_enabled: Option<bool>,
     pub audio_noise_reduction_enabled: Option<bool>,
@@ -1072,6 +1220,7 @@ pub struct SettingsPatch {
         serialize_with = "crate::settings::patch_nullable::serialize",
         deserialize_with = "crate::settings::patch_nullable::deserialize"
     )]
+    #[specta(type = Option<String>)]
     pub vocal_separator_output_dir: Option<Option<String>>,
     pub vocal_separator_normalize: Option<bool>,
     pub voice_watch: Option<crate::settings::VoiceWatchSettings>,
@@ -1154,8 +1303,19 @@ impl SettingsPatch {
         if let Some(local_sherpa_num_threads) = self.local_sherpa_num_threads {
             settings.local_sherpa_num_threads = local_sherpa_num_threads.clamp(1, 16);
         }
+        if let Some(streaming_stt_enabled) = self.streaming_stt_enabled {
+            settings.streaming_stt_enabled = streaming_stt_enabled;
+        }
         if let Some(text_rewrite_provider) = self.text_rewrite_provider {
             settings.text_rewrite_provider = text_rewrite_provider;
+        }
+        if let Some(openai_rewrite_model) = self.openai_rewrite_model {
+            let trimmed = openai_rewrite_model.trim();
+            settings.openai_rewrite_model = if trimmed.is_empty() {
+                default_openai_rewrite_model()
+            } else {
+                trimmed.to_string()
+            };
         }
         if let Some(local_llm_model) = self.local_llm_model {
             settings.local_llm_model = local_llm_model;
@@ -1165,6 +1325,9 @@ impl SettingsPatch {
         }
         if let Some(local_llm_use_gpu) = self.local_llm_use_gpu {
             settings.local_llm_use_gpu = local_llm_use_gpu;
+        }
+        if let Some(local_llm_n_cpu_moe) = self.local_llm_n_cpu_moe {
+            settings.local_llm_n_cpu_moe = local_llm_n_cpu_moe.clamp(0, 128);
         }
         if let Some(ai_rewrite_skill) = self.ai_rewrite_skill {
             settings.ai_rewrite_skill = ai_rewrite_skill;
@@ -1509,6 +1672,17 @@ mod tests {
     }
 
     #[test]
+    fn mcp_agent_capable_matches_mcp_catalog_group() {
+        assert!(LlmModelKind::Qwen36_35bA3b.mcp_agent_capable());
+        assert!(LlmModelKind::GptOss20b.mcp_agent_capable());
+        assert!(LlmModelKind::Gemma4_12b.mcp_agent_capable());
+        assert!(!LlmModelKind::Qwen3_4B.mcp_agent_capable());
+        assert!(!LlmModelKind::Qwen25_7B.mcp_agent_capable());
+        assert!(!LlmModelKind::TLiteIt21.mcp_agent_capable());
+        assert!(!LlmModelKind::Gec08B.mcp_agent_capable());
+    }
+
+    #[test]
     fn compact_optimization_prompt_for_small_local_models() {
         assert!(LlmModelKind::Qwen3_4B.prefer_compact_optimization_prompt());
         assert!(LlmModelKind::TLiteIt21.prefer_compact_optimization_prompt());
@@ -1516,11 +1690,19 @@ mod tests {
     }
 
     #[test]
+    fn thinking_policy_differs_for_rewrite_and_mcp() {
+        assert!(LlmModelKind::Qwen36_35bA3b.disable_thinking_for_text_rewrite());
+        assert!(!LlmModelKind::Qwen36_35bA3b.disable_thinking_for_mcp_agent());
+        assert!(LlmModelKind::TLiteIt21.disable_thinking_for_text_rewrite());
+        assert!(LlmModelKind::TLiteIt21.disable_thinking_for_mcp_agent());
+    }
+
+    #[test]
     fn llm_model_kind_uses_stable_api_names() {
         for kind in LlmModelKind::all() {
             let json = serde_json::to_string(&kind).expect("serialize");
             assert_eq!(json, format!("\"{}\"", kind.as_str()));
-            let parsed: LlmModelKind = serde_json::from_str(&json).expect("deserialize");
+            let parsed: LlmModelKind = serde_json::from_str(&json).expect("Deserialize");
             assert_eq!(parsed, kind);
         }
     }

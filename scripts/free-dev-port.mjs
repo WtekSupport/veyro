@@ -23,10 +23,15 @@ function freePortWindows(port) {
 
     for (const pid of pids) {
       try {
-        execSync(`taskkill /PID ${pid} /F`, { stdio: "ignore" });
+        execSync(`taskkill /PID ${pid} /F`, { stdio: "pipe", encoding: "utf8" });
         console.log(`[dev] freed port ${port} (stopped PID ${pid})`);
-      } catch {
-        // Process may have already exited.
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (/Access is denied/i.test(message)) {
+          console.error(
+            `[dev] port ${port} is held by elevated PID ${pid}; close that dev session or stop it from an Administrator terminal.`,
+          );
+        }
       }
     }
   } catch {

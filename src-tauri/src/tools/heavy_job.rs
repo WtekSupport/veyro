@@ -10,9 +10,19 @@ pub const STAGE_STACK: usize = 16 * 1024 * 1024;
 
 static STAGE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-fn begin_stage(name: &'static str) -> Result<(), String> {
-    if STAGE_ACTIVE.swap(true, Ordering::SeqCst) {
+struct StageGuard;
+
+impl Drop for StageGuard {
+    fn drop(&mut self) {
         STAGE_ACTIVE.store(false, Ordering::SeqCst);
+    }
+}
+
+fn begin_stage(name: &'static str) -> Result<StageGuard, String> {
+    if STAGE_ACTIVE
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
         warn!(
             target: HEAVY_LOG_TARGET,
             stage = name,
@@ -20,11 +30,7 @@ fn begin_stage(name: &'static str) -> Result<(), String> {
         );
         return Err(format!("tools.failed|nested heavy stage: {name}"));
     }
-    Ok(())
-}
-
-fn end_stage() {
-    STAGE_ACTIVE.store(false, Ordering::SeqCst);
+    Ok(StageGuard)
 }
 
 /// Run a synchronous heavy stage on a dedicated std thread with a large stack.
@@ -47,22 +53,23 @@ pub async fn run_stage_with_stack<T>(
 where
     T: Send + 'static,
 {
-    begin_stage(name)?;
+    let guard = begin_stage(name)?;
 
     let (tx, rx) = tokio::sync::oneshot::channel();
-    thread::Builder::new()
+    let spawn_result = thread::Builder::new()
         .name(format!("veyro-heavy-{name}"))
         .stack_size(stack_size)
         .spawn(move || {
+            let _guard = guard;
             log_stage_stack_limits(name, stack_size);
             let result = work();
-            end_stage();
             let _ = tx.send(result);
-        })
-        .map_err(|error| {
-            end_stage();
-            format!("tools.failed|failed to spawn heavy stage {name}: {error}")
-        })?;
+        });
+    if let Err(error) = spawn_result {
+        return Err(format!(
+            "tools.failed|failed to spawn heavy stage {name}: {error}"
+        ));
+    }
 
     rx.await
         .map_err(|_| format!("tools.failed|heavy stage {name} dropped"))?
@@ -118,6 +125,32 @@ mod tests {
     async fn run_stage_returns_value() {
         let value = run_stage("test", || Ok(42usize)).await.expect("stage");
         assert_eq!(value, 42);
+    }
+
+    #[tokio::test]
+    async fn nested_stage_preserves_active_flag_and_panic_releases_guard() {
+        let nested = run_stage("outer", || {
+            assert!(begin_stage("inner").is_err(), "nested call must fail");
+            assert!(
+                STAGE_ACTIVE.load(Ordering::SeqCst),
+                "rejected nested call must not clear active flag"
+            );
+            Ok(7usize)
+        })
+        .await
+        .expect("outer stage");
+        assert_eq!(nested, 7);
+
+        let panicked = run_stage("panic", || -> Result<(), String> {
+            panic!("boom");
+        })
+        .await;
+        assert!(panicked.is_err(), "panicking stage must return Err");
+
+        let after = run_stage("after", || Ok(99usize))
+            .await
+            .expect("flag must be released after panic");
+        assert_eq!(after, 99);
     }
 
     #[cfg(windows)]

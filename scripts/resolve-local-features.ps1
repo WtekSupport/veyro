@@ -119,11 +119,40 @@ function Get-CargoBuildJobs {
     if ($env:VEYRO_CARGO_JOBS) {
         return $env:VEYRO_CARGO_JOBS
     }
-    $cores = [Environment]::ProcessorCount
-    if ($cores -lt 1) {
-        return "4"
+    return "14"
+}
+
+function Set-VeyroCargoIncrementalDefault {
+    if ($null -eq $env:VEYRO_CARGO_INCREMENTAL) {
+        $env:CARGO_INCREMENTAL = "1"
+    } else {
+        $env:CARGO_INCREMENTAL = $env:VEYRO_CARGO_INCREMENTAL
     }
-    return [string]$cores
+}
+
+# Final `Compiling veyro` is mostly MSVC link; rust-lld often cuts link time on Windows dev builds.
+function Enable-VeyroDevFastLink {
+    if ($env:VEYRO_DISABLE_FAST_LINK -eq "1") {
+        return
+    }
+    if ($env:RUSTFLAGS -match "(^|\s)-C\s+linker=") {
+        return
+    }
+    $rustc = Get-Command rustc -ErrorAction SilentlyContinue
+    if (-not $rustc) {
+        return
+    }
+    $lld = Join-Path (Split-Path $rustc.Source -Parent) "rust-lld.exe"
+    if (-not (Test-Path -LiteralPath $lld)) {
+        return
+    }
+    $linkerFlag = "-C linker=$lld"
+    if ($env:RUSTFLAGS) {
+        $env:RUSTFLAGS = "$env:RUSTFLAGS $linkerFlag"
+    } else {
+        $env:RUSTFLAGS = $linkerFlag
+    }
+    Write-Host "Dev link: rust-lld enabled ($lld). Set VEYRO_DISABLE_FAST_LINK=1 to use MSVC link.exe."
 }
 
 function Get-CmakeBuildParallelism {

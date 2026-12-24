@@ -17,7 +17,6 @@ use crate::app::events::{
     emit_activity_log, emit_error, emit_injection_completed, emit_listening_stopped,
     emit_transcription_completed, emit_transcription_started, TranscriptionCompletedPayload,
 };
-use crate::app::state::AppState;
 use crate::audio::debug::save_last_ptt_wav;
 use crate::audio::preprocess::{audio_peak_rms, preprocess_segment, PreprocessOptions};
 use crate::audio::segment::AudioSegment;
@@ -106,8 +105,10 @@ impl PipelineRuntime {
         let worker_memory_segments = memory_segments.clone();
         let worker_log = activity_log.clone();
         let worker_dictation_activity = dictation_activity_ms.clone();
-        let worker_context = Arc::new(Mutex::new(String::new()));
-        let worker_context_session = Arc::new(Mutex::new(0_u64));
+        let worker_context = Arc::new(Mutex::new(WhisperContextState {
+            session_id: 0,
+            text: String::new(),
+        }));
         let worker_dictation_session = dictation_session.clone();
 
         tauri::async_runtime::spawn(async move {
@@ -128,7 +129,6 @@ impl PipelineRuntime {
                     worker_log.clone(),
                     worker_dictation_activity.clone(),
                     worker_context.clone(),
-                    worker_context_session.clone(),
                     worker_llm_engine.clone(),
                     worker_dictation_session.clone(),
                 )
@@ -466,6 +466,11 @@ pub(crate) fn should_skip_dictation_job(
 }
 
 #[allow(clippy::too_many_arguments)]
+struct WhisperContextState {
+    session_id: u64,
+    text: String,
+}
+
 async fn process_one_segment(
     job: SegmentJob,
     transcriber: Arc<RwLock<Arc<dyn TranscriptionProvider>>>,
@@ -477,8 +482,7 @@ async fn process_one_segment(
     memory_segments: Arc<AtomicUsize>,
     activity_log: Arc<ActivityLog>,
     dictation_activity_ms: Arc<AtomicU64>,
-    last_whisper_context: Arc<Mutex<String>>,
-    last_whisper_context_session: Arc<Mutex<u64>>,
+    last_whisper_context: Arc<Mutex<WhisperContextState>>,
     llm_engine: Arc<RwLock<LlmEngine>>,
     dictation_session: Arc<DictationSession>,
 ) {
@@ -573,9 +577,8 @@ async fn process_one_segment(
 
     let _ = with_controller(&controller, &app, |controller, handle| {
         emit_listening_stopped(handle);
-        controller.transition_only(handle, AppState::Processing)?;
         emit_transcription_started(handle);
-        controller.transition_only(handle, AppState::Transcribing)?;
+        controller.transition_for_segment_transcription(handle)?;
         Ok(())
     });
     notify_localized(&app, &settings, "notify.transcribing", &[]);
@@ -595,12 +598,10 @@ async fn process_one_segment(
         return;
     }
 
-    if let Ok(mut last_session) = last_whisper_context_session.lock() {
-        if *last_session != session_id {
-            *last_session = session_id;
-            if let Ok(mut guard) = last_whisper_context.lock() {
-                guard.clear();
-            }
+    if let Ok(mut guard) = last_whisper_context.lock() {
+        if guard.session_id != session_id {
+            guard.session_id = session_id;
+            guard.text.clear();
         }
     }
 
@@ -636,7 +637,7 @@ async fn process_one_segment(
     let previous_text = last_whisper_context
         .lock()
         .ok()
-        .map(|guard| guard.clone())
+        .map(|guard| guard.text.clone())
         .filter(|value| !value.is_empty());
     let previous_text = previous_text_for_whisper_prompt(
         crate::transcription::whisper_prompt_sticky_language(
@@ -657,20 +658,25 @@ async fn process_one_segment(
         previous_text: previous_text.as_deref(),
     };
 
-    let transcription = match transcribe_segment_with_retries(
-        active_transcriber,
-        segment.clone(),
-        captured.clone(),
-        &settings,
-        prompt_input,
-        None,
-        crate::app::transcribe_audio::TranscribeSegmentFlags::default(),
-        None,
+    let transcribe_budget =
+        crate::app::transcribe_audio::transcribe_timeout_for_segment(segment.duration_ms);
+    let transcription = match tokio::time::timeout(
+        transcribe_budget,
+        transcribe_segment_with_retries(
+            active_transcriber,
+            segment.clone(),
+            captured.clone(),
+            &settings,
+            prompt_input,
+            None,
+            crate::app::transcribe_audio::TranscribeSegmentFlags::default(),
+            None,
+        ),
     )
     .await
     {
-        Ok(result) => result,
-        Err(error) => {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => {
             let error_message = error.user_message(settings.ui_locale);
             if settings.uses_openai_transcription() {
                 log_activity(
@@ -720,6 +726,40 @@ async fn process_one_segment(
             .await;
             return;
         }
+        Err(_elapsed) => {
+            warn!(
+                duration_ms = segment.duration_ms,
+                budget_ms = transcribe_budget.as_millis(),
+                "segment transcription timed out"
+            );
+            log_activity(
+                &activity_log,
+                &dictation_activity_ms,
+                Some(&app),
+                ActivityLevel::Error,
+                "activity.transcription.timeout",
+                json!({
+                    "duration_ms": segment.duration_ms,
+                    "budget_ms": transcribe_budget.as_millis(),
+                }),
+            );
+            clear_segment(&mut segment);
+            clear_segment(&mut captured);
+            handle_pipeline_error(
+                &app,
+                &controller,
+                AppError::Transcription(i18n::translate(
+                    settings.ui_locale,
+                    "notify.transcription_timeout",
+                    &[("seconds", &transcribe_budget.as_secs().to_string())],
+                )),
+                &pending,
+                &activity_log,
+                &dictation_activity_ms,
+            )
+            .await;
+            return;
+        }
     };
 
     if should_skip_dictation_job(&dictation_session, session_id, &child_cancel) {
@@ -744,8 +784,14 @@ async fn process_one_segment(
     );
 
     let defer_ai_postprocess = settings.ai_postprocess_mode().is_some();
+    let inline_ai_rewrite =
+        settings.text_processing_mode.uses_ai() && !defer_ai_postprocess;
+    if inline_ai_rewrite {
+        tray::blink::start_purple_blink(&app);
+    }
+    let _purple_blink = inline_ai_rewrite.then(|| tray::blink::PurpleBlinkGuard(&app));
 
-    if settings.text_processing_mode.uses_ai() && !defer_ai_postprocess {
+    if inline_ai_rewrite {
         log_activity(
             &activity_log,
             &dictation_activity_ms,
@@ -767,7 +813,13 @@ async fn process_one_segment(
         && !defer_ai_postprocess
         && matches!(settings.text_rewrite_provider, TextRewriteProvider::Local)
     {
-        if let Err(error) = LlmEngine::ensure_loaded(&settings, &llm_engine) {
+        let settings_for_load = settings.clone();
+        let llm_engine_for_load = Arc::clone(&llm_engine);
+        let load_result = crate::tools::heavy_job::run_stage("llm-ensure-loaded", move || {
+            LlmEngine::ensure_loaded(&settings_for_load, &llm_engine_for_load)
+        })
+        .await;
+        if let Err(error) = load_result {
             handle_pipeline_error(
                 &app,
                 &controller,
@@ -816,7 +868,7 @@ async fn process_one_segment(
         }
     };
 
-    if settings.text_processing_mode.uses_ai() && !defer_ai_postprocess {
+    if inline_ai_rewrite {
         log_activity(
             &activity_log,
             &dictation_activity_ms,
@@ -967,7 +1019,8 @@ async fn process_one_segment(
                 json!({ "chars": injected_char_count }),
             );
             if let Ok(mut guard) = last_whisper_context.lock() {
-                *guard = transcription.text.trim().to_string();
+                guard.session_id = session_id;
+                guard.text = transcription.text.trim().to_string();
             }
             finish(&pending, &app, &controller).await;
             return;
@@ -1043,7 +1096,8 @@ async fn process_one_segment(
     );
     emit_injection_completed(&app);
     if let Ok(mut guard) = last_whisper_context.lock() {
-        *guard = transcription.text.trim().to_string();
+        guard.session_id = session_id;
+        guard.text = transcription.text.trim().to_string();
     }
     finish(&pending, &app, &controller).await;
 }
@@ -1162,9 +1216,41 @@ async fn try_finish_ptt_postprocess(
         return;
     }
 
-    if ctx.focus_defer_buffer.has_pending() {
+    if !ctx.ptt_postprocess.has_injected_text() {
         return;
     }
+
+    if ctx.focus_defer_buffer.has_pending() {
+        flush_focus_defer_buffer(app, &ctx, false).await;
+        if ctx.focus_defer_buffer.has_pending() {
+            return;
+        }
+    }
+
+    execute_ptt_postprocess_finish(
+        app,
+        controller,
+        injector,
+        llm_engine,
+        activity_log,
+        dictation_activity_ms,
+        http,
+    )
+    .await;
+}
+
+async fn execute_ptt_postprocess_finish(
+    app: &AppHandle,
+    controller: &SharedController,
+    injector: &Arc<dyn TextInjector>,
+    llm_engine: &Arc<RwLock<LlmEngine>>,
+    activity_log: &Arc<ActivityLog>,
+    dictation_activity_ms: &AtomicU64,
+    http: &reqwest::Client,
+) {
+    let Some(ctx) = app.try_state::<Arc<AppContext>>() else {
+        return;
+    };
 
     if !ctx.ptt_postprocess.try_begin_finish() {
         return;
@@ -1183,20 +1269,27 @@ async fn try_finish_ptt_postprocess(
     };
 
     if ctx.runtime.pending_count() > 0 {
+        warn!(
+            "PTT AI postprocess: waiting for {} pending STT segment(s)",
+            ctx.runtime.pending_count()
+        );
         return;
     }
 
-    let Some((injected_text, press_enter)) = ctx.ptt_postprocess.take_finish_snapshot() else {
+    let Some((injected_text, press_enter, rollback_chars)) =
+        ctx.ptt_postprocess.take_finish_snapshot()
+    else {
+        warn!("PTT AI postprocess: no phase-1 text to rewrite (empty session snapshot)");
         return;
     };
-
-    let rollback_chars = injected_text.chars().count() as u32;
     if injected_text.is_empty() || rollback_chars == 0 {
+        warn!("PTT AI postprocess: phase-1 snapshot was empty after take");
         return;
     }
 
     let rewrite_input = apply_basic_cleanup(&dedupe_ptt_session_overlap(injected_text.trim()));
     if rewrite_input.is_empty() {
+        warn!("PTT AI postprocess: rewrite input empty after cleanup");
         return;
     }
 
@@ -1209,9 +1302,41 @@ async fn try_finish_ptt_postprocess(
         json!({ "mode": ai_mode.as_str(), "session": true }),
     );
 
+    tray::blink::start_purple_blink(app);
+    let _purple_blink = tray::blink::PurpleBlinkGuard(app);
+
+    let _ = with_controller(controller, app, |controller, handle| {
+        controller.transition_for_ai_postprocess(handle)
+    });
+
     if matches!(settings.text_rewrite_provider, TextRewriteProvider::Local) {
         if let Err(error) = LlmEngine::ensure_loaded(&settings, llm_engine) {
             warn!("PTT AI postprocess: LLM load failed: {error}");
+            log_activity(
+                activity_log,
+                dictation_activity_ms,
+                Some(app),
+                ActivityLevel::Error,
+                "activity.text.rewrite_fallback",
+                json!({ "reason": error.clone(), "session": true }),
+            );
+            notify_localized(
+                app,
+                &settings,
+                "notify.rewrite_fallback",
+                &[("reason", error.as_str())],
+            );
+            restore_phase1_injected_text(
+                rollback_chars,
+                settings.injection_mode_for_host(),
+                settings.soft_line_breaks,
+                &rewrite_input,
+            )
+            .await;
+            let _ = with_controller(controller, app, |controller, handle| {
+                controller.recover_to_ready(handle)
+            });
+            ctx.maybe_stop_focus_watch(app);
             return;
         }
     }
@@ -1225,16 +1350,10 @@ async fn try_finish_ptt_postprocess(
         .unwrap_or_default();
     let terms = protected_terms(&dictionary);
 
-    let _ = with_controller(controller, app, |controller, handle| {
-        controller.transition_only(handle, AppState::Processing)
-    });
-
-    tray::blink::start_purple_blink(app);
-
     let injection_mode = settings.injection_mode_for_host();
     let soft_line_breaks = settings.soft_line_breaks;
-    let rollback_for_delete = rollback_chars;
-    let rewrite_fut = rewrite_processed_text(
+
+    let processed = match rewrite_processed_text(
         &rewrite_input,
         None,
         ai_mode,
@@ -1245,23 +1364,9 @@ async fn try_finish_ptt_postprocess(
         &terms,
         &dictionary,
         press_enter,
-    );
-    let delete_fut = tokio::task::spawn_blocking(move || {
-        delete_injected_session_text(rollback_for_delete, injection_mode)
-    });
-
-    let (rewrite_result, delete_result) = tokio::join!(rewrite_fut, delete_fut);
-
-    tray::blink::stop_purple_blink(app);
-
-    let delete_ok = matches!(&delete_result, Ok(Ok(())));
-    if let Err(error) = delete_result {
-        warn!("PTT AI postprocess delete task failed: {error}");
-    } else if let Ok(Err(error)) = delete_result {
-        warn!("PTT AI postprocess delete failed: {error}");
-    }
-
-    let processed = match rewrite_result {
+    )
+    .await
+    {
         Ok(processed) => processed,
         Err(error) => {
             warn!("PTT AI postprocess failed, keeping phase-1 text: {error}");
@@ -1273,8 +1378,13 @@ async fn try_finish_ptt_postprocess(
                 "activity.text.rewrite_fallback",
                 json!({ "reason": error.to_string(), "session": true }),
             );
-            restore_phase1_injected_text(delete_ok, injection_mode, soft_line_breaks, &rewrite_input)
-                .await;
+            restore_phase1_injected_text(
+                rollback_chars,
+                injection_mode,
+                soft_line_breaks,
+                &rewrite_input,
+            )
+            .await;
             let _ = with_controller(controller, app, |controller, handle| {
                 controller.recover_to_ready(handle)
             });
@@ -1333,8 +1443,14 @@ async fn try_finish_ptt_postprocess(
     }
     let final_text = ensure_trailing_block_separator(&cleaned);
     if final_text.is_empty() {
-        restore_phase1_injected_text(delete_ok, injection_mode, soft_line_breaks, &rewrite_input)
-            .await;
+        warn!("PTT AI postprocess: LLM output empty after cleanup (check thinking/sanitize)");
+        restore_phase1_injected_text(
+            rollback_chars,
+            injection_mode,
+            soft_line_breaks,
+            &rewrite_input,
+        )
+        .await;
         let _ = with_controller(controller, app, |controller, handle| {
             controller.recover_to_ready(handle)
         });
@@ -1343,8 +1459,16 @@ async fn try_finish_ptt_postprocess(
 
     if ctx.runtime.pending_count() > 0 {
         warn!("PTT AI postprocess: replace skipped, segments still pending");
-        restore_phase1_injected_text(delete_ok, injection_mode, soft_line_breaks, &rewrite_input)
-            .await;
+        restore_phase1_injected_text(
+            rollback_chars,
+            injection_mode,
+            soft_line_breaks,
+            &rewrite_input,
+        )
+        .await;
+        let _ = with_controller(controller, app, |controller, handle| {
+            controller.recover_to_ready(handle)
+        });
         return;
     }
 
@@ -1355,16 +1479,12 @@ async fn try_finish_ptt_postprocess(
     let replace_result = tokio::task::spawn_blocking({
         let final_text = final_text.clone();
         move || {
-            if delete_ok {
-                insert_injected_session_text(&final_text, injection_mode, soft_line_breaks)
-            } else {
-                replace_injected_session_text(
-                    rollback_chars,
-                    &final_text,
-                    injection_mode,
-                    soft_line_breaks,
-                )
-            }
+            replace_injected_session_text(
+                rollback_chars,
+                &final_text,
+                injection_mode,
+                soft_line_breaks,
+            )
         }
     })
     .await;
@@ -1373,14 +1493,30 @@ async fn try_finish_ptt_postprocess(
         Ok(Ok(())) => {}
         Ok(Err(error)) => {
             warn!("PTT AI postprocess replace failed: {error}");
-            restore_phase1_injected_text(delete_ok, injection_mode, soft_line_breaks, &rewrite_input)
-                .await;
+            restore_phase1_injected_text(
+                rollback_chars,
+                injection_mode,
+                soft_line_breaks,
+                &rewrite_input,
+            )
+            .await;
+            let _ = with_controller(controller, app, |controller, handle| {
+                controller.recover_to_ready(handle)
+            });
             return;
         }
         Err(error) => {
             warn!("PTT AI postprocess replace task failed: {error}");
-            restore_phase1_injected_text(delete_ok, injection_mode, soft_line_breaks, &rewrite_input)
-                .await;
+            restore_phase1_injected_text(
+                rollback_chars,
+                injection_mode,
+                soft_line_breaks,
+                &rewrite_input,
+            )
+            .await;
+            let _ = with_controller(controller, app, |controller, handle| {
+                controller.recover_to_ready(handle)
+            });
             return;
         }
     }
@@ -1421,17 +1557,17 @@ impl Drop for PttFinishGuard<'_> {
 }
 
 async fn restore_phase1_injected_text(
-    delete_succeeded: bool,
+    rollback_chars: u32,
     injection_mode: InjectionMode,
     soft_line_breaks: bool,
     text: &str,
 ) {
-    if !delete_succeeded || text.is_empty() {
+    if text.is_empty() || rollback_chars == 0 {
         return;
     }
     let text = text.to_string();
     match tokio::task::spawn_blocking(move || {
-        insert_injected_session_text(&text, injection_mode, soft_line_breaks)
+        replace_injected_session_text(rollback_chars, &text, injection_mode, soft_line_breaks)
     })
     .await
     {
@@ -1539,7 +1675,19 @@ impl From<crate::text::TextProcessingError> for AppError {
     }
 }
 
-pub async fn flush_focus_defer_buffer(app: &AppHandle, ctx: &Arc<AppContext>) {
+pub async fn flush_focus_defer_buffer(
+    app: &AppHandle,
+    ctx: &Arc<AppContext>,
+    run_ptt_postprocess_after: bool,
+) {
+    flush_focus_defer_buffer_inner(app, ctx, run_ptt_postprocess_after).await;
+}
+
+async fn flush_focus_defer_buffer_inner(
+    app: &AppHandle,
+    ctx: &Arc<AppContext>,
+    run_ptt_postprocess_after: bool,
+) {
     #[cfg(windows)]
     {
         if crate::injection::focus_target::injection_target_hwnd() == 0 {
@@ -1607,6 +1755,10 @@ pub async fn flush_focus_defer_buffer(app: &AppHandle, ctx: &Arc<AppContext>) {
     ctx.focus_defer_buffer
         .consume_flushed_snapshot(&text, press_enter);
 
+    if ctx.ptt_postprocess.is_active() || ctx.ptt_postprocess.has_injected_text() {
+        ctx.ptt_postprocess.set_injected_trailing_chars(char_count);
+    }
+
     ctx.dictation_session.record_injection_with_ending(
         crate::text::basic_cleanup::trailing_text_ends_sentence(&text),
     );
@@ -1633,16 +1785,18 @@ pub async fn flush_focus_defer_buffer(app: &AppHandle, ctx: &Arc<AppContext>) {
     );
     emit_injection_completed(app);
 
-    try_finish_ptt_postprocess(
-        app,
-        &controller,
-        &injector,
-        &llm_engine,
-        &activity_log,
-        &dictation_activity_ms,
-        &http,
-    )
-    .await;
+    if run_ptt_postprocess_after {
+        execute_ptt_postprocess_finish(
+            app,
+            &controller,
+            &injector,
+            &llm_engine,
+            &activity_log,
+            &dictation_activity_ms,
+            &http,
+        )
+        .await;
+    }
 
     if ctx.runtime.pending_count() == 0 {
         let _ = with_controller(&controller, app, |controller, handle| {

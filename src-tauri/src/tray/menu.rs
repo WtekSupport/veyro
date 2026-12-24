@@ -82,7 +82,17 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         recent_items,
         recent_empty,
     );
-    let initial_icon = tray_state.icons.initializing.clone();
+    let dev_session = cfg!(any(debug_assertions, dev));
+    let initial_icon = if dev_session {
+        tray_state.icons.ready.clone()
+    } else {
+        tray_state.icons.initializing.clone()
+    };
+    let initial_tooltip = if dev_session {
+        "Veyro (dev)"
+    } else {
+        "Veyro — Starting"
+    };
 
     app.manage(tray_state);
 
@@ -90,7 +100,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .icon(initial_icon)
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip("Veyro — Starting")
+        .tooltip(initial_tooltip)
         .on_menu_event(|app, event| {
             let id = event.id.as_ref();
             match id {
@@ -157,6 +167,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         })
         .build(app)?;
 
+    tracing::info!("system tray icon registered (id=main)");
     refresh_tray_menu(app);
     Ok(())
 }

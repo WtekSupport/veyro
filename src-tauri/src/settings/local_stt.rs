@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use super::WhisperModelKind;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum LocalSttEngine {
     Whisper,
@@ -10,7 +10,7 @@ pub enum LocalSttEngine {
     Sidecar,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, Default)]
 pub enum LocalSttModelKind {
     #[default]
     #[serde(rename = "base", alias = "whisper_base")]
@@ -37,10 +37,14 @@ pub enum LocalSttModelKind {
     CanaryQwen25b,
     #[serde(rename = "granite_speech_3_3_8b", alias = "granite_speech_338b")]
     GraniteSpeech338b,
+    #[serde(rename = "sherpa_streaming_zipformer_en")]
+    SherpaStreamingZipformerEn,
+    #[serde(rename = "sherpa_streaming_zipformer_ru")]
+    SherpaStreamingZipformerRu,
 }
 
 impl LocalSttModelKind {
-    pub fn all() -> [Self; 12] {
+    pub fn all() -> [Self; 14] {
         [
             Self::WhisperBase,
             Self::WhisperSmall,
@@ -54,6 +58,8 @@ impl LocalSttModelKind {
             Self::GigaAmV3E2eCtc,
             Self::CanaryQwen25b,
             Self::GraniteSpeech338b,
+            Self::SherpaStreamingZipformerEn,
+            Self::SherpaStreamingZipformerRu,
         ]
     }
 
@@ -165,6 +171,8 @@ impl LocalSttModelKind {
             Self::GigaAmV3E2eCtc => "giga_am_v3_e2e_ctc",
             Self::CanaryQwen25b => "canary_qwen_2_5b",
             Self::GraniteSpeech338b => "granite_speech_3_3_8b",
+            Self::SherpaStreamingZipformerEn => "sherpa_streaming_zipformer_en",
+            Self::SherpaStreamingZipformerRu => "sherpa_streaming_zipformer_ru",
         }
     }
 }

@@ -75,7 +75,7 @@ mod windows {
         use serde::Deserialize;
         use wmi::{COMLibrary, WMIConnection};
 
-        #[derive(Debug, Deserialize)]
+        #[derive(Debug, Deserialize, specta::Type)]
         #[serde(rename = "Win32_DiskDrive")]
         #[serde(rename_all = "PascalCase")]
         struct DiskDrive {

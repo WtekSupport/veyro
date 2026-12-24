@@ -6,7 +6,7 @@ use crate::settings::{sherpa_stt_compiled, whisper_local_compiled, AppSettings};
 use crate::transcription::local_stt_model_store;
 use crate::window::{ABOUT_WINDOW_LABEL, SETTINGS_WINDOW_LABEL};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, specta::Type)]
 pub struct MemorySnapshot {
     pub whisper_loaded: bool,
     pub llm_loaded: bool,

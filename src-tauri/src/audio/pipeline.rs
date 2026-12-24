@@ -70,6 +70,7 @@ pub struct AudioPipeline {
     ptt_flush_req_tx: Option<Sender<()>>,
     on_speech_started: Option<Arc<dyn Fn() + Send + Sync>>,
     on_speech_ended: Option<SegmentCallback>,
+    streaming_pcm_tx: Arc<Mutex<Option<Sender<Vec<f32>>>>>,
     mic_monitor: MicMonitor,
 }
 
@@ -116,7 +117,14 @@ impl AudioPipeline {
             ptt_flush_req_tx: None,
             on_speech_started: None,
             on_speech_ended: None,
+            streaming_pcm_tx: Arc::new(Mutex::new(None)),
             mic_monitor: MicMonitor::new(),
+        }
+    }
+
+    pub fn set_streaming_pcm_sink(&self, sink: Option<Sender<Vec<f32>>>) {
+        if let Ok(mut guard) = self.streaming_pcm_tx.lock() {
+            *guard = sink;
         }
     }
 
@@ -299,7 +307,7 @@ impl AudioPipeline {
             .store(false, Ordering::SeqCst);
 
         if !was_active {
-            return Ok(self.ptt_flush_rx.take());
+            return Ok(None);
         }
 
         if let Some(tx) = &self.ptt_flush_req_tx {
@@ -491,6 +499,7 @@ impl AudioPipeline {
         let speech_active = Arc::clone(&self.speech_active);
         let on_speech_started = self.on_speech_started.clone();
         let on_speech_ended = self.on_speech_ended.clone();
+        let streaming_pcm_tx = Arc::clone(&self.streaming_pcm_tx);
         let vad_config = self.vad_config.clone();
         let worker = std::thread::Builder::new()
             .name("vad-worker".into())
@@ -555,6 +564,9 @@ impl AudioPipeline {
                             let gate_open = !ptt_mode || ptt_gate.load(Ordering::SeqCst);
                             if ptt_mode && !gate_open {
                                 continue;
+                            }
+                            if let Ok(guard) = streaming_pcm_tx.lock() {
+                                detector.set_streaming_pcm_sink(guard.clone());
                             }
                             match detector.push_samples(&samples) {
                                 Ok(events) => {

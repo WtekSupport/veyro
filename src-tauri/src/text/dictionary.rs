@@ -12,7 +12,7 @@ use crate::text::corrections::sort_corrections;
 /// Synced from `docs/dictionary/dictionary.default.toml` at build time (see `build.rs`).
 const DEFAULT_DICTIONARY: &str = include_str!("../../resources/dictionary/dictionary.toml");
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, specta::Type)]
 struct DictionaryToml {
     #[serde(default)]
     vocabulary: Vec<String>,
@@ -22,7 +22,7 @@ struct DictionaryToml {
     whisper: WhisperOverridesToml,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, specta::Type)]
 struct WhisperOverridesToml {
     logprob_thold: Option<f32>,
     entropy_thold: Option<f32>,

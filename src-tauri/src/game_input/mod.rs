@@ -167,6 +167,13 @@ pub fn begin_toggle_stop() -> bool {
     ok
 }
 
+/// Clears hook/poll key latch and the toggle capture atom (no controller flags).
+pub fn reset_ptt_hardware_latch() {
+    reset_toggle_capture();
+    #[cfg(windows)]
+    crate::game_input::hotkey_win::reset_ptt_key_state();
+}
+
 /// Release the take so the next press can open a new one.
 pub fn reset_toggle_capture() {
     let from = toggle_capture_state();

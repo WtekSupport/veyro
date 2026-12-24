@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::settings::{variant_spec, AppSettings, LocalSttFamily, LocalSttQuant, LocalSttVariant};
 use crate::transcription::local_stt_model_store::bundle_ready_for_settings;
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum SttCapability {
     Text,
@@ -24,12 +24,13 @@ pub struct SpeechModelEntry {
 
 pub use crate::speech_analysis_models::{ModelInstallStatus, SessionStatusRecord};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechModelStatusDto {
     pub variant_id: String,
     pub family: LocalSttFamily,
     pub quant: LocalSttQuant,
+    pub plate_i18n_key: String,
     pub lang_tags: Vec<String>,
     pub priority: u8,
     pub caps: Vec<SttCapability>,
@@ -104,6 +105,7 @@ pub fn list_model_statuses(
                 variant_id: variant_id.clone(),
                 family: entry.variant.family,
                 quant: entry.variant.quant,
+                plate_i18n_key: entry.variant.family.plate_i18n_key().to_string(),
                 lang_tags: entry.lang_tags.iter().map(|s| s.to_string()).collect(),
                 priority: entry.priority,
                 caps: entry.caps.iter().copied().collect(),

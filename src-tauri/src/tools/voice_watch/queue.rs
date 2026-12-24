@@ -27,11 +27,11 @@ use crate::tools::voice_watch::voice_records::{ingest_voice_source, IngestedVoic
 pub const VOICE_QUEUE_CHANGED: &str = "app://voice-queue-changed";
 pub const VOICE_HISTORY_CHANGED: &str = "app://voice-history-changed";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum VoiceJobSource {
     Manual,
-    #[serde(rename = "auto-watch", alias = "auto_watch")]
+    #[serde(rename = "auto-watch")]
     AutoWatch,
 }
 
@@ -44,7 +44,7 @@ impl VoiceJobSource {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum VoiceJobStatus {
     Pending,
@@ -56,7 +56,7 @@ pub enum VoiceJobStatus {
     NotAudio,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceJobMeta {
     pub source: VoiceJobSource,
@@ -82,7 +82,7 @@ impl Default for VoiceJobMeta {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceJob {
     pub id: String,
@@ -98,7 +98,7 @@ pub struct VoiceJob {
     pub duration_secs: Option<f64>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceQueueSnapshot {
     pub jobs: Vec<VoiceJob>,

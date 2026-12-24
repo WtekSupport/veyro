@@ -1,5 +1,14 @@
 pub mod engine;
+pub mod load_profile;
 pub mod model_store;
+pub mod user_error;
+#[cfg(feature = "local-llm")]
+pub mod subprocess_worker;
+#[cfg(feature = "local-llm")]
+mod vulkan_backend;
+
+#[cfg(feature = "local-llm")]
+pub use subprocess_worker::LLM_SUBPROCESS_WORKER_ARG;
 
 pub use engine::LlmEngine;
 pub use model_store::{

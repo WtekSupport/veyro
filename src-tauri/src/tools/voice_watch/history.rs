@@ -9,7 +9,7 @@ use crate::tools::voice_watch::paths::paths_equal;
 
 pub const HISTORY_FILE: &str = "voice-history.json";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum HistoryStatus {
     Pending,
@@ -24,7 +24,7 @@ pub enum HistoryStatus {
     Indexed,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryEntry {
     pub id: String,
@@ -46,7 +46,7 @@ pub struct HistoryEntry {
     pub content_sha256: Option<String>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize, specta::Type)]
 struct HistoryDisk {
     entries: Vec<HistoryEntry>,
 }

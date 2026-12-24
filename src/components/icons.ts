@@ -14,7 +14,10 @@ import {
   MicAudioLines,
   MonitorSpeaker,
   Plus,
+  Send,
   Settings,
+  Square,
+  Upload,
   Speech,
   TextAlignStart,
   TextCursorInput,
@@ -50,6 +53,10 @@ export function iconImport(): string {
   return icon(Download);
 }
 
+export function iconExport(): string {
+  return icon(Upload);
+}
+
 export function iconCopy(): string {
   return icon(Copy);
 }
@@ -60,6 +67,15 @@ export function iconPlus(): string {
 
 export function iconTrash(): string {
   return icon(Trash2);
+}
+
+export function iconSend(): string {
+  return icon(Send);
+}
+
+/** Stop / abort (filled square). */
+export function iconStop(): string {
+  return icon(Square);
 }
 
 export function iconSettings(): string {

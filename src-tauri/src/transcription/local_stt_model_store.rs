@@ -16,7 +16,7 @@ use crate::settings::{
 };
 use crate::transcription::model_store::{download_client, DownloadProgress, resolve_models_dir};
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, specta::Type)]
 pub struct LocalSttModelInfo {
     pub family: LocalSttFamily,
     pub quant: LocalSttQuant,
@@ -28,15 +28,16 @@ pub struct LocalSttModelInfo {
     pub selected: bool,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, specta::Type)]
 pub struct LocalSttFamilyInfo {
     pub family: LocalSttFamily,
     pub engine: LocalSttEngine,
     pub quants: Vec<LocalSttQuant>,
     pub name_i18n_key: String,
+    pub plate_i18n_key: String,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, specta::Type)]
 pub struct LocalSttVariantInfo {
     pub family: LocalSttFamily,
     pub quant: LocalSttQuant,
@@ -52,6 +53,7 @@ pub struct LocalSttVariantInfo {
     pub speed_tier: u8,
     pub accuracy_tier: u8,
     pub features_i18n_key: String,
+    pub supports_native_streaming: bool,
 }
 
 pub fn quant_dir_name(quant: LocalSttQuant) -> &'static str {
@@ -162,14 +164,7 @@ pub fn bundle_ready(path: &Path, variant: LocalSttVariant) -> bool {
             .all(|relative| path.join(relative).exists());
     }
 
-    if required_sherpa_files(variant)
-        .iter()
-        .all(|relative| path.join(relative).exists())
-    {
-        return true;
-    }
-
-    false
+    matching_sherpa_files(variant, path).is_some()
 }
 
 pub fn bundle_ready_for_settings(settings: &AppSettings, variant: LocalSttVariant) -> bool {
@@ -207,6 +202,44 @@ pub fn effective_sherpa_bundle_dir(
 
 fn required_whisper_file(variant: LocalSttVariant) -> Option<&'static str> {
     variant_spec(variant).whisper_file_name
+}
+
+/// File sets that satisfy a sherpa bundle (first match wins at runtime).
+fn sherpa_file_sets(variant: LocalSttVariant) -> Vec<Vec<&'static str>> {
+    let layout = variant_spec(variant).sherpa_layout;
+    match layout {
+        Some(SherpaOnnxLayout::StreamingZipformerRu2024) => vec![
+            vec![
+                "encoder.int8.onnx",
+                "decoder.onnx",
+                "joiner.int8.onnx",
+                "tokens.txt",
+            ],
+            vec![
+                "encoder.onnx",
+                "decoder.onnx",
+                "joiner.onnx",
+                "tokens.txt",
+            ],
+        ],
+        _ => vec![required_sherpa_files(variant)],
+    }
+}
+
+/// Relative paths of ONNX/token files present under `base`, if the bundle is complete.
+pub fn matching_sherpa_files(
+    variant: LocalSttVariant,
+    base: &Path,
+) -> Option<Vec<&'static str>> {
+    for set in sherpa_file_sets(variant) {
+        if set.is_empty() {
+            continue;
+        }
+        if set.iter().all(|relative| base.join(relative).is_file()) {
+            return Some(set);
+        }
+    }
+    None
 }
 
 pub fn required_sherpa_files(variant: LocalSttVariant) -> Vec<&'static str> {
@@ -249,6 +282,18 @@ pub fn required_sherpa_files(variant: LocalSttVariant) -> Vec<&'static str> {
                 ]
             }
         }
+        Some(SherpaOnnxLayout::StreamingZipformerEn2023) => vec![
+            "encoder-epoch-99-avg-1.int8.onnx",
+            "decoder-epoch-99-avg-1.onnx",
+            "joiner-epoch-99-avg-1.int8.onnx",
+            "tokens.txt",
+        ],
+        Some(SherpaOnnxLayout::StreamingZipformerRu2024) => vec![
+            "encoder.int8.onnx",
+            "decoder.onnx",
+            "joiner.int8.onnx",
+            "tokens.txt",
+        ],
         None => vec![],
     }
 }
@@ -264,6 +309,7 @@ pub fn list_families() -> Vec<LocalSttFamilyInfo> {
                 .filter(|quant| variant_spec(LocalSttVariant::new(family, *quant)).available)
                 .collect(),
             name_i18n_key: family.name_i18n_key().to_string(),
+            plate_i18n_key: family.plate_i18n_key().to_string(),
             family,
         })
         .collect()
@@ -299,6 +345,7 @@ pub fn describe_variant(settings: &AppSettings, variant: LocalSttVariant) -> Res
         speed_tier: spec.speed_tier,
         accuracy_tier: spec.accuracy_tier,
         features_i18n_key: spec.features_i18n_key.to_string(),
+        supports_native_streaming: crate::settings::variant_supports_native_streaming(variant),
     })
 }
 
@@ -601,19 +648,32 @@ fn find_bundle_root(temp_parent: &Path, variant: LocalSttVariant) -> Result<Path
     if bundle_ready(temp_parent, variant) {
         return Ok(temp_parent.to_path_buf());
     }
-    let mut candidates = Vec::new();
+    let mut queue = Vec::new();
     if let Ok(read) = fs::read_dir(temp_parent) {
         for entry in read.flatten() {
             let path = entry.path();
-            if path.is_dir() && bundle_ready(&path, variant) {
-                candidates.push(path);
+            if path.is_dir() {
+                queue.push(path);
             }
         }
     }
-    candidates
-        .into_iter()
-        .next()
-        .ok_or_else(|| format!("could not locate sherpa files under {}", temp_parent.display()))
+    while let Some(dir) = queue.pop() {
+        if bundle_ready(&dir, variant) {
+            return Ok(dir);
+        }
+        if let Ok(read) = fs::read_dir(&dir) {
+            for entry in read.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    queue.push(path);
+                }
+            }
+        }
+    }
+    Err(format!(
+        "could not locate sherpa files under {}",
+        temp_parent.display()
+    ))
 }
 
 fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), String> {

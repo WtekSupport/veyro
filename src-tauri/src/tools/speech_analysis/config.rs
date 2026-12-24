@@ -88,17 +88,17 @@ pub fn load_speech_analysis_config() -> SpeechAnalysisConfig {
             min_words_transcript_qc_score: 100,
             articulation_per_saturated_max: 0.02,
         };
-    #[derive(Deserialize)]
+    #[derive(Deserialize, specta::Type)]
     struct CalibrationFile {
         prosody: Option<ProsodyCalibration>,
         pause: Option<PauseCalibration>,
     }
-    #[derive(Deserialize)]
+    #[derive(Deserialize, specta::Type)]
     struct ProsodyCalibration {
         spread_ideal_lo: Option<f32>,
         spread_ideal_hi: Option<f32>,
     }
-    #[derive(Deserialize)]
+    #[derive(Deserialize, specta::Type)]
     struct PauseCalibration {
         energy_db_below_peak: Option<f32>,
         min_ms: Option<u64>,
@@ -142,7 +142,7 @@ pub fn register_norms(base: &SpeechAnalysisConfig, register: SpeechRegister) -> 
         prosody_spread_ideal_lo: base.prosody_spread_ideal_lo,
         prosody_spread_ideal_hi: base.prosody_spread_ideal_hi,
     };
-    #[derive(Deserialize)]
+    #[derive(Deserialize, specta::Type)]
     struct RegisterCalibration {
         wpm_ideal_lo: Option<f32>,
         wpm_ideal_hi: Option<f32>,
@@ -152,7 +152,7 @@ pub fn register_norms(base: &SpeechAnalysisConfig, register: SpeechRegister) -> 
         spread_ideal_lo: Option<f32>,
         spread_ideal_hi: Option<f32>,
     }
-    #[derive(Deserialize)]
+    #[derive(Deserialize, specta::Type)]
     struct CalibrationRegisters {
         reading: Option<RegisterCalibration>,
         spontaneous: Option<RegisterCalibration>,
@@ -198,7 +198,7 @@ pub fn load_fillers(language_hint: Option<&str>) -> Vec<String> {
         .map(|lang| lang.starts_with("ru"))
         .unwrap_or(true);
     let raw = if use_ru { ru } else { en };
-    #[derive(Deserialize)]
+    #[derive(Deserialize, specta::Type)]
     struct FillersFile {
         fillers: Vec<String>,
     }

@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter};
 static SAMPLING_ENABLED: AtomicBool = AtomicBool::new(false);
 static LOOP_STARTED: AtomicBool = AtomicBool::new(false);
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 pub struct AppStats {
     pub cpu_percent: f32,
     pub memory_mb: f64,
@@ -88,11 +88,13 @@ pub fn start_stats_loop(app: AppHandle) {
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn set_resource_stats_enabled(enabled: bool) {
     set_sampling_enabled(enabled);
 }
 
 #[tauri::command]
+#[specta::specta]
 pub fn get_app_stats() -> AppStats {
     snapshot_app_stats()
 }

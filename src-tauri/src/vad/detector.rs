@@ -1,8 +1,13 @@
+use crossbeam_channel::Sender;
+
 use crate::audio::resampler::{MonoResampler, TARGET_SAMPLE_RATE};
 use crate::audio::ring_buffer::RingBuffer;
 use crate::audio::segment::AudioSegment;
 use super::analyzer::VoiceAnalyzer;
 use super::config::VadConfig;
+
+/// Cap utterance size during hold-to-talk streaming splits (VAD subsegments).
+const PTT_STREAM_MAX_SEGMENT_MS: u32 = 8_000;
 
 #[cfg(test)]
 const WEBRTC_FRAME_MS: u32 = 20;
@@ -36,6 +41,8 @@ pub struct VadDetector {
     ptt_recording: bool,
     ptt_capture: Vec<f32>,
     ptt_subsegments_sent: bool,
+    /// 16 kHz mono PCM for streaming STT (same path as VAD resampler).
+    streaming_pcm_tx: Option<Sender<Vec<f32>>>,
 }
 
 impl VadDetector {
@@ -61,7 +68,12 @@ impl VadDetector {
             ptt_recording: false,
             ptt_capture: Vec::new(),
             ptt_subsegments_sent: false,
+            streaming_pcm_tx: None,
         }
+    }
+
+    pub fn set_streaming_pcm_sink(&mut self, sink: Option<Sender<Vec<f32>>>) {
+        self.streaming_pcm_tx = sink;
     }
 
     pub fn frame_samples(&self) -> usize {
@@ -93,10 +105,24 @@ impl VadDetector {
         }
     }
 
+    fn maximum_segment_samples(&self) -> usize {
+        if self.ptt_recording && self.end_on_silence {
+            let cap_ms = PTT_STREAM_MAX_SEGMENT_MS.min(self.config.maximum_segment_ms);
+            ((cap_ms as u64 * TARGET_SAMPLE_RATE as u64) / 1000) as usize
+        } else {
+            self.config.maximum_segment_samples(TARGET_SAMPLE_RATE)
+        }
+    }
+
     pub fn push_samples(&mut self, samples: &[f32]) -> Result<Vec<VadEvent>, crate::error::AudioError> {
         let normalized = self
             .resampler
             .push(samples, self.source_channels)?;
+        if let Some(tx) = &self.streaming_pcm_tx {
+            if !normalized.is_empty() {
+                let _ = tx.try_send(normalized.clone());
+            }
+        }
         if self.ptt_recording {
             self.ptt_capture.extend_from_slice(&normalized);
         }
@@ -245,7 +271,7 @@ impl VadDetector {
                     }
                 }
 
-                if self.segment.len() >= self.config.maximum_segment_samples(TARGET_SAMPLE_RATE) {
+                if self.segment.len() >= self.maximum_segment_samples() {
                     let segment = self.take_segment()?;
                     self.mark_ptt_subsegment_delivered();
                     return Ok(Some(VadEvent::SpeechEnded(segment)));

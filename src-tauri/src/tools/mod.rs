@@ -17,6 +17,8 @@ pub mod voice_file;
 
 pub mod voice_watch;
 
+pub mod mcp_voice_console;
+
 #[cfg(feature = "local-separation")]
 
 pub mod vocal_separator;
@@ -71,7 +73,7 @@ mod vocal_separator_stub {
 
 
 
-    #[derive(Debug, Clone, Default, Deserialize)]
+    #[derive(Debug, Clone, Default, Deserialize, specta::Type)]
 
     #[serde(rename_all = "camelCase")]
 
@@ -99,7 +101,7 @@ mod vocal_separator_stub {
 
 
 
-    #[derive(Debug, Serialize)]
+    #[derive(Debug, Serialize, specta::Type)]
 
     #[serde(rename_all = "camelCase")]
 
@@ -119,7 +121,7 @@ mod vocal_separator_stub {
 
 
 
-    #[derive(Debug, Serialize)]
+    #[derive(Debug, Serialize, specta::Type)]
 
     #[serde(rename_all = "camelCase")]
 
@@ -133,7 +135,7 @@ mod vocal_separator_stub {
 
 
 
-    #[derive(Debug, Serialize)]
+    #[derive(Debug, Serialize, specta::Type)]
 
     #[serde(rename_all = "camelCase")]
 

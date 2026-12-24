@@ -62,7 +62,6 @@ import {
   toolBrowserShellClass,
   type ToolBrowserSidebarLabels,
 } from "../lib/tool-browser-sidebar";
-import { localSttFamilyPlateName } from "./model-labels";
 
 const SPEECH_ANALYSIS_SIDEBAR_TOOL_ID = "speech-analysis";
 
@@ -178,7 +177,7 @@ function variantKey(variant: ManualVariant): string {
 }
 
 function modelOptionLabel(entry: SpeechModelStatusDto): string {
-  const name = localSttFamilyPlateName(entry.family);
+  const name = t(entry.plateI18nKey as import("../i18n/locales/en").MessageKey);
   return entry.quant === "legacy" ? name : `${name} (${entry.quant})`;
 }
 
@@ -1171,7 +1170,12 @@ function renderPlanBanner(
     return "";
   }
   const first = plan.toDownload[0];
-  const name = localSttFamilyPlateName(first.family);
+  const entryPlateKey = speechModels.find(
+    (m) => m.family === first.family && m.quant === first.quant,
+  )?.plateI18nKey;
+  const name = entryPlateKey
+    ? t(entryPlateKey as import("../i18n/locales/en").MessageKey)
+    : first.family;
   const entry = speechModels.find(
     (m) => m.family === first.family && m.quant === first.quant,
   );

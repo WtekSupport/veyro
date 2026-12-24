@@ -63,6 +63,11 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo check --no-default-features --lib
+      - name: Verify IPC TypeScript bindings (tauri-specta)
+        run: |
+          cargo build --no-default-features --bin export-bindings
+          cargo run --no-default-features --bin export-bindings
+          git diff --exit-code ../src/generated/bindings.ts
       - name: Lint Silero VAD (lib)
         env:
           RUSTFLAGS: -D warnings

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::settings::{VadEngine, VadThresholdMode};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct VadConfig {
     #[serde(default)]
     pub engine: VadEngine,

@@ -20,14 +20,14 @@ use crate::settings::data_storage::{
 pub const HISTORY_FILE: &str = "dictation-transcripts.json";
 const MAX_ENTRIES: usize = 100;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "snake_case")]
 pub enum TranscriptStatus {
     Active,
     Done,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptEntry {
     pub id: String,
@@ -42,7 +42,7 @@ pub struct TranscriptEntry {
     pub transcript_file: Option<String>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize, specta::Type)]
 struct HistoryDisk {
     entries: Vec<TranscriptEntry>,
 }

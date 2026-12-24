@@ -3,6 +3,7 @@ import { t } from "../i18n";
 import { escapeHtml } from "../lib/html";
 import { renderActivityLogListOnly } from "./status";
 import { syncStatusOverlayPopoverPosition } from "./status-overlay-layout";
+import { setStatusQuickSettingsOpen } from "./status-quick-settings";
 
 let panelOpen = false;
 
@@ -13,7 +14,7 @@ export function isStatusEventsOpen(): boolean {
 export function setStatusEventsOpen(open: boolean): void {
   panelOpen = open;
   if (open) {
-    void import("./status-quick-settings").then((m) => m.setStatusQuickSettingsOpen(false));
+    setStatusQuickSettingsOpen(false);
   }
   syncStatusEventsDom();
 }

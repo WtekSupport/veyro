@@ -9,6 +9,8 @@ pub mod events;
 pub mod info;
 pub mod runtime;
 pub mod state;
+pub mod streaming_inject;
+pub mod streaming_stt;
 pub mod transcribe_audio;
 
 pub use context::AppContext;

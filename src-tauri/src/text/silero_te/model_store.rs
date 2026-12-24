@@ -25,7 +25,7 @@ const RELEASE_TAG: &str = "silero-te-assets-v1";
 
 pub const APPROX_DOWNLOAD_MB: u32 = 88;
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, specta::Type)]
 pub struct SileroTeModelStatus {
     pub path: String,
     pub exists: bool,

@@ -1,10 +1,10 @@
 //! Sidecar STT backends: Canary-Qwen (NeMo Python) and Granite Speech (CrispASR).
 //!
-//! Integration is **VAD/PTT batch only**: each audio segment is transcribed to a final
-//! string via [`TranscriptionProvider::transcribe`]. CrispASR's `--stream` live-mic mode
-//! and hypothesis/committed partials are **not** wired into the dictation pipeline; when
-//! the injection field is unavailable, finalized segment text accumulates in
-//! [`crate::injection::focus_defer_buffer::FocusDeferBuffer`] instead.
+//! Integration is **VAD/PTT batch per segment**: during hold-to-talk, VAD may emit shorter
+//! subsegments (pauses / ~8s cap) that are transcribed and injected incrementally.
+//! CrispASR `--stream` token partials are **not** wired; finalized segment text still
+//! goes through [`TranscriptionProvider::transcribe`]. Defer buffer:
+//! [`crate::injection::focus_defer_buffer::FocusDeferBuffer`].
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ use crate::transcription::provider::{TranscriptionError, TranscriptionProvider};
 
 const CANARY_WORKER_SCRIPT: &str = include_str!("../../resources/sidecar/canary_worker.py");
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 struct SidecarRequest {
     cmd: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -35,7 +35,7 @@ struct SidecarRequest {
     sample_rate: Option<u32>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 struct SidecarResponse {
     ok: bool,
     #[serde(default)]
@@ -256,7 +256,7 @@ fn uuid_like() -> String {
     format!("{nanos:x}")
 }
 
-fn granite_model_path(
+pub(crate) fn granite_model_path(
     bundle_dir: &Path,
     variant: LocalSttVariant,
 ) -> Result<PathBuf, TranscriptionError> {

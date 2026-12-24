@@ -11,7 +11,7 @@ use crate::error::ConfigError;
 use crate::settings::data_storage::{resolve_data_storage_root, SUBDIR_SEGMENT_QUEUE};
 use crate::settings::AppSettings;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 pub struct SpillMeta {
     pub seq: u64,
     pub duration_ms: u64,

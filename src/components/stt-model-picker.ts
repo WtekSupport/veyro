@@ -24,20 +24,16 @@ import {
 } from "lucide";
 import { lucideIcon } from "./lucide-icon";
 
-const FAMILY_NAME_KEYS: Record<LocalSttFamily, MessageKey> = {
-  whisper_base: "settings.sttFamilyWhisperBase",
-  whisper_small: "settings.sttFamilyWhisperSmall",
-  whisper_medium: "settings.sttFamilyWhisperMedium",
-  whisper_large_v3_turbo: "settings.sttFamilyWhisperLargeV3Turbo",
-  whisper_large_v3: "settings.sttFamilyWhisperLargeV3",
-  parakeet_tdt_0_6b_v3: "settings.sttFamilyParakeet",
-  qwen3_asr_0_6b: "settings.sttFamilyQwen3Asr06b",
-  qwen3_asr_1_7b: "settings.sttFamilyQwen3Asr17b",
-  giga_am_v3_e2e_rnnt: "settings.sttFamilyGigaAmV3E2eRnnt",
-  giga_am_v3_e2e_ctc: "settings.sttFamilyGigaAmV3E2eCtc",
-  canary_qwen_2_5b: "settings.sttFamilyCanaryQwen25b",
-  granite_speech_3_3_8b: "settings.sttFamilyGraniteSpeech338b",
-};
+function familyNameKey(
+  families: LocalSttFamilyInfo[],
+  family: LocalSttFamily,
+): MessageKey {
+  const normalized = normalizeLocalSttFamily(family);
+  const entry = families.find(
+    (item) => normalizeLocalSttFamily(item.family) === normalized,
+  );
+  return (entry?.name_i18n_key ?? "settings.sttFamilyWhisperBase") as MessageKey;
+}
 
 const WHISPER_QUANT_LABEL_KEYS: Record<LocalSttQuant, MessageKey> = {
   legacy: "settings.sttQuantLegacy",
@@ -78,6 +74,8 @@ const FALLBACK_FAMILIES: LocalSttFamily[] = [
   "giga_am_v3_e2e_ctc",
   "canary_qwen_2_5b",
   "granite_speech_3_3_8b",
+  "sherpa_streaming_zipformer_en",
+  "sherpa_streaming_zipformer_ru",
 ];
 
 function tierLabel(tier: number): string {
@@ -200,8 +198,14 @@ export function renderSttVariantSpec(
   const speedTier = clampTier(spec.speed_tier);
   const accuracyTier = clampTier(spec.accuracy_tier);
 
+  const streamingBadge =
+    (spec.supports_native_streaming ?? false)
+      ? `<span class="stt-streaming-badge">${escapeHtml(t("settings.sttStreamingBadge"))}</span>`
+      : "";
+
   return `
     <div class="stt-variant-spec" data-stt-variant-spec>
+      ${streamingBadge}
       <div class="stt-spec-top">
         <div class="stt-spec-cell stt-spec-disk">
           ${specIcon(HardDrive)}
@@ -297,7 +301,7 @@ export function renderSttModelPicker(
   const familyOptions = (list: LocalSttFamily[]) =>
     list
       .map((item) => {
-        const key = FAMILY_NAME_KEYS[item];
+        const key = familyNameKey(families, item);
         return `<option value="${item}" ${item === normalizedFamily ? "selected" : ""}>${escapeHtml(t(key))}</option>`;
       })
       .join("");

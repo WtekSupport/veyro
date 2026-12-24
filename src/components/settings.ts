@@ -25,6 +25,10 @@ import {
   type SileroVadModelStatus,
   type WhisperModelDownloadProgress,
 } from "../api";
+import {
+  llmModelUsesMoeCpuOffload,
+  renderLlmModelPicker,
+} from "./llm-model-picker";
 import { readLocalSttQuantFromForm, renderSttModelPicker } from "./stt-model-picker";
 import {
   formatTranscriptionLanguageLabel,
@@ -76,9 +80,11 @@ export interface SettingsFormValues {
   local_whisper_use_gpu: boolean;
   local_whisper_beam_size: number;
   text_rewrite_provider: TextRewriteProvider;
+  openai_rewrite_model: string;
   local_llm_model: LlmModelKind;
   llm_model_exists: boolean;
   local_llm_use_gpu: boolean;
+  local_llm_n_cpu_moe: number;
   ai_rewrite_skill: string;
   whisper_prompt_prefix: string;
   data_storage_dir: string;
@@ -110,62 +116,167 @@ const TEXT_MODE_HINT_KEYS: Record<TextProcessingMode, MessageKey> = {
   custom_skill: "settings.textModeHintCustomSkill",
 };
 
-type LlmModelOptionCopy = {
-  name: MessageKey;
-  req: MessageKey;
-  features: MessageKey;
-};
+/** First N MoE blocks with experts on CPU (Qwen3.6). Backend accepts up to 128. */
+export const LLM_MOE_CPU_LAYERS_LIMITS = { min: 0, max: 64, step: 1 } as const;
 
-const LLM_MODEL_OPTION_COPY: Record<LlmModelKind, LlmModelOptionCopy> = {
-  qwen3_4b: {
-    name: "settings.llmModelNameQwen3_4B",
-    req: "settings.llmModelQwen3_4BReq",
-    features: "settings.llmModelQwen3_4BFeatures",
-  },
-  t_lite_it21: {
-    name: "settings.llmModelNameTLiteIt21",
-    req: "settings.llmModelTLiteIt21Req",
-    features: "settings.llmModelTLiteIt21Features",
-  },
-  qwen25_7b: {
-    name: "settings.llmModelNameQwen25_7B",
-    req: "settings.llmModelQwen25_7BReq",
-    features: "settings.llmModelQwen25_7BFeatures",
-  },
-  gec08b: {
-    name: "settings.llmModelNameGec08B",
-    req: "settings.llmModelGec08BReq",
-    features: "settings.llmModelGec08BFeatures",
-  },
-};
+export function clampLlmMoeCpuLayers(value: number): number {
+  const v = Number.isFinite(value) ? Math.round(value) : 40;
+  return Math.min(
+    LLM_MOE_CPU_LAYERS_LIMITS.max,
+    Math.max(LLM_MOE_CPU_LAYERS_LIMITS.min, v),
+  );
+}
 
-const LLM_MODEL_SIZE_MB: Record<LlmModelKind, number> = {
-  qwen3_4b: 2_500,
-  t_lite_it21: 5_000,
-  qwen25_7b: 4_700,
-  gec08b: 500,
-};
-
-function formatSttModelSize(sizeMb: number): string {
-  if (sizeMb <= 0) {
-    return "…";
+function formatLlmMoeCpuLayersValue(n: number): string {
+  const snapped = clampLlmMoeCpuLayers(n);
+  if (snapped === 0) {
+    return t("settings.llmMoeCpuLayersValueOff");
   }
-  return t("settings.sttModelSizeFormat", { size: sizeMb });
+  return t("settings.llmMoeCpuLayersValue", { n: snapped });
 }
 
-function formatModelOptionLabel(
-  nameKey: MessageKey,
-  sizeMb: number,
-  reqKey: MessageKey,
-  featuresKey: MessageKey,
+function llmMoeHintText(
+  n: number,
+  opts: { useGpu: boolean; gpuCompiled: boolean; localLlmCompiled: boolean },
 ): string {
-  const title = `${t(nameKey)} (${formatSttModelSize(sizeMb)})`;
-  return `${title}\n${t(reqKey)}\n${t(featuresKey)}`;
+  if (!opts.localLlmCompiled || !opts.gpuCompiled) {
+    return t("settings.llmMoeHintNoGpuBuild");
+  }
+  if (!opts.useGpu) {
+    return t("settings.llmMoeHintEnableGpu");
+  }
+  const snapped = clampLlmMoeCpuLayers(n);
+  if (snapped === 0) {
+    return t("settings.llmMoeHint0");
+  }
+  if (snapped <= 20) {
+    return t("settings.llmMoeHintLow", { n: String(snapped) });
+  }
+  if (snapped <= 45) {
+    return t("settings.llmMoeHintMid", { n: String(snapped) });
+  }
+  return t("settings.llmMoeHintHigh", { n: String(snapped) });
 }
 
-function formatLlmModelOptionLabel(kind: LlmModelKind, sizeMb: number): string {
-  const copy = LLM_MODEL_OPTION_COPY[kind];
-  return formatModelOptionLabel(copy.name, sizeMb, copy.req, copy.features);
+function readLlmMoeHintOpts(
+  form: HTMLFormElement,
+  gpuCompiled: boolean,
+  localLlmCompiled: boolean,
+): { useGpu: boolean; gpuCompiled: boolean; localLlmCompiled: boolean } {
+  const useGpu =
+    form.querySelector<HTMLInputElement>('input[name="local_llm_use_gpu"]')?.checked ??
+    false;
+  return { useGpu, gpuCompiled, localLlmCompiled };
+}
+
+function updateLlmMoeHintUi(
+  form: HTMLFormElement,
+  n: number,
+  gpuCompiled: boolean,
+  localLlmCompiled: boolean,
+): void {
+  const hint = form.querySelector<HTMLElement>("[data-llm-moe-hint]");
+  if (!hint) {
+    return;
+  }
+  hint.textContent = llmMoeHintText(n, readLlmMoeHintOpts(form, gpuCompiled, localLlmCompiled));
+}
+
+function renderLlmMoeCpuLayersField(
+  kind: LlmModelKind,
+  nCpuMoe: number,
+  useGpu: boolean,
+  llmModels: LlmModelInfo[],
+  gpuCompiled: boolean,
+  localLlmCompiled: boolean,
+): string {
+  if (!llmModelUsesMoeCpuOffload(kind, llmModels)) {
+    return "";
+  }
+  const snapped = clampLlmMoeCpuLayers(nCpuMoe);
+  const { min, max, step } = LLM_MOE_CPU_LAYERS_LIMITS;
+  const disabled = !localLlmCompiled || !gpuCompiled || !useGpu;
+  const hintText = llmMoeHintText(snapped, { useGpu, gpuCompiled, localLlmCompiled });
+  return `
+    <label class="field segmentation-slider-field" data-llm-moe-field>
+      <div class="segmentation-slider-header">
+        <span>${escapeHtml(t("settings.llmMoeCpuLayers"))}</span>
+        <span class="segmentation-slider-value" data-ms-value-for="local_llm_n_cpu_moe">${escapeHtml(formatLlmMoeCpuLayersValue(snapped))}</span>
+      </div>
+      <input
+        type="range"
+        name="local_llm_n_cpu_moe"
+        class="segmentation-slider"
+        data-llm-moe-slider
+        min="${min}"
+        max="${max}"
+        step="${step}"
+        value="${snapped}"
+        ${disabled ? "disabled" : ""}
+      />
+      <div class="segmentation-slider-bounds" aria-hidden="true">
+        <span>${min}</span>
+        <span>${max}</span>
+      </div>
+      <span class="field-hint" data-llm-moe-hint>${escapeHtml(hintText)}</span>
+    </label>
+  `;
+}
+
+export function syncLlmMoeFieldUi(
+  form: HTMLFormElement,
+  llmModels: LlmModelInfo[],
+  gpuCompiled: boolean,
+  localLlmCompiled: boolean,
+): void {
+  const host = form.querySelector<HTMLElement>("[data-llm-moe-host]");
+  if (!host) {
+    return;
+  }
+  const kind =
+    (form.querySelector<HTMLSelectElement>('select[name="local_llm_model"]')
+      ?.value as LlmModelKind | undefined) ?? "qwen3_4b";
+  const useGpu =
+    form.querySelector<HTMLInputElement>('input[name="local_llm_use_gpu"]')?.checked ??
+    false;
+  const nCpuMoe = clampLlmMoeCpuLayers(
+    Number(
+      form.querySelector<HTMLInputElement>('input[name="local_llm_n_cpu_moe"]')
+        ?.value ?? 40,
+    ) || 0,
+  );
+  host.innerHTML = renderLlmMoeCpuLayersField(
+    kind,
+    nCpuMoe,
+    useGpu,
+    llmModels,
+    gpuCompiled,
+    localLlmCompiled,
+  );
+  host.dataset.gpuCompiled = gpuCompiled ? "1" : "0";
+  host.dataset.localLlmCompiled = localLlmCompiled ? "1" : "0";
+  bindLlmMoeSliders(form);
+}
+
+function bindLlmMoeSliders(form: HTMLFormElement): void {
+  const host = form.querySelector<HTMLElement>("[data-llm-moe-host]");
+  const gpuCompiled = host?.dataset.gpuCompiled === "1";
+  const localLlmCompiled = host?.dataset.localLlmCompiled === "1";
+
+  form.querySelectorAll<HTMLInputElement>("[data-llm-moe-slider]").forEach((slider) => {
+    const update = (): void => {
+      const value = clampLlmMoeCpuLayers(Number(slider.value));
+      if (String(value) !== slider.value) {
+        slider.value = String(value);
+      }
+      const label = form.querySelector<HTMLElement>(`[data-ms-value-for="${slider.name}"]`);
+      if (label) {
+        label.textContent = formatLlmMoeCpuLayersValue(value);
+      }
+      updateLlmMoeHintUi(form, value, gpuCompiled, localLlmCompiled);
+    };
+    slider.addEventListener("input", update);
+  });
 }
 
 function aiRewriteAvailable(
@@ -219,26 +330,49 @@ export function needsOpenAiApiKey(values: SettingsFormValues): boolean {
   );
 }
 
+const OPENAI_REWRITE_MODELS: Array<{ id: string; label: string }> = [
+  { id: "gpt-5.4-nano", label: "gpt-5.4-nano (newest, fast & cheapest)" },
+  { id: "gpt-5.4-mini", label: "gpt-5.4-mini (newest, recommended)" },
+  { id: "gpt-5.4", label: "gpt-5.4 (newest flagship)" },
+  { id: "gpt-5-nano", label: "gpt-5-nano" },
+  { id: "gpt-5-mini", label: "gpt-5-mini" },
+  { id: "gpt-5", label: "gpt-5" },
+  { id: "gpt-4.1-nano", label: "gpt-4.1-nano (fast & cheap)" },
+  { id: "gpt-4.1-mini", label: "gpt-4.1-mini (classic default)" },
+  { id: "gpt-4.1", label: "gpt-4.1" },
+  { id: "gpt-4o-mini", label: "gpt-4o-mini" },
+  { id: "gpt-4o", label: "gpt-4o" },
+  { id: "o4-mini", label: "o4-mini (reasoning)" },
+];
+
+function renderOpenAiRewriteModelOptions(selected: string): string {
+  const effective = selected.trim() || "gpt-4.1-mini";
+  const hasCustom = !OPENAI_REWRITE_MODELS.some((m) => m.id === effective);
+  const items = hasCustom
+    ? [{ id: effective, label: effective }, ...OPENAI_REWRITE_MODELS]
+    : OPENAI_REWRITE_MODELS;
+  return items
+    .map(
+      (model) =>
+        `<option value="${escapeHtml(model.id)}" ${model.id === effective ? "selected" : ""}>${escapeHtml(model.label)}</option>`,
+    )
+    .join("");
+}
+
 export const AI_TEXT_MODES = new Set<TextProcessingMode>(["optimization", "custom_skill"]);
 
-function renderTextModeOptions(
-  values: SettingsFormValues,
-  diagnostics: DiagnosticsSnapshot | null,
-  llmModels: LlmModelInfo[],
-): string {
+function renderTextModeOptions(values: SettingsFormValues): string {
   const modes: Array<{ value: TextProcessingMode; label: MessageKey }> = [
     { value: "original", label: "settings.textModeOriginal" },
     { value: "basic", label: "settings.textModeBasic" },
     { value: "optimization", label: "settings.textModeOptimization" },
     { value: "custom_skill", label: "settings.textModeCustomSkill" },
   ];
-  const aiAvailable = aiRewriteAvailable(values, diagnostics, llmModels);
   const pttEnabled = values.push_to_talk;
 
   return modes
     .map(({ value, label }) => {
-      const disabled =
-        AI_TEXT_MODES.has(value) && (!aiAvailable || !pttEnabled);
+      const disabled = AI_TEXT_MODES.has(value) && !pttEnabled;
       return `<option value="${value}" ${values.text_processing_mode === value ? "selected" : ""} ${disabled ? "disabled" : ""}>${escapeHtml(t(label))}</option>`;
     })
     .join("");
@@ -300,9 +434,11 @@ export function settingsToForm(
     local_whisper_use_gpu: settings.local_whisper_use_gpu ?? false,
     local_whisper_beam_size: settings.local_whisper_beam_size ?? 1,
     text_rewrite_provider: settings.text_rewrite_provider ?? "openai",
+    openai_rewrite_model: settings.openai_rewrite_model ?? "gpt-4.1-mini",
     local_llm_model: settings.local_llm_model ?? "qwen3_4b",
     llm_model_exists: llmModelExists,
     local_llm_use_gpu: settings.local_llm_use_gpu ?? false,
+    local_llm_n_cpu_moe: settings.local_llm_n_cpu_moe ?? 40,
     ai_rewrite_skill: settings.ai_rewrite_skill ?? "",
     whisper_prompt_prefix: settings.whisper_prompt_prefix ?? "",
     data_storage_dir: dataStorageDir.trim(),
@@ -556,81 +692,6 @@ export function updateSileroTeDownloadUi(
   });
 }
 
-function selectedLlmModelExists(
-  values: SettingsFormValues,
-  llmModels: LlmModelInfo[],
-): boolean {
-  const selected = llmModels.find((model) => model.kind === values.local_llm_model);
-  return selected?.exists ?? values.llm_model_exists;
-}
-
-function renderLlmModelAction(
-  values: SettingsFormValues,
-  llmModels: LlmModelInfo[],
-  llmModelDownload: LlmModelDownloadProgress | null,
-  downloadProgressPercent: number | null,
-): string {
-  const downloadingModel = llmModelDownload !== null;
-  const modelExists = selectedLlmModelExists(values, llmModels);
-
-  if (downloadingModel) {
-    return `
-      <div class="llm-download" data-llm-download>
-        <div class="field-row">
-          <span class="field-hint" data-llm-download-hint>${escapeHtml(formatDownloadProgress(llmModelDownload))}</span>
-        </div>
-        <div
-          class="download-progress"
-          data-llm-download-progress
-          role="progressbar"
-          aria-valuemin="0"
-          aria-valuemax="100"
-          aria-valuenow="${downloadProgressPercent ?? 0}"
-        >
-          <div
-            class="download-progress-bar ${
-              downloadProgressPercent === null ? "is-indeterminate" : ""
-            }"
-            data-llm-download-bar
-            style="${
-              downloadProgressPercent === null ? "" : `width: ${downloadProgressPercent}%;`
-            }"
-          ></div>
-        </div>
-      </div>
-    `;
-  }
-
-  if (modelExists) {
-    return "";
-  }
-
-  return `
-    <div class="field-row model-action">
-      <button type="button" class="btn-secondary" data-download-llm-model>
-        ${escapeHtml(t("settings.downloadLlmModel"))}
-      </button>
-    </div>
-  `;
-}
-
-function llmModelKindsForLocale(locale: UiLocale): LlmModelKind[] {
-  const kinds: LlmModelKind[] = ["qwen3_4b", "t_lite_it21", "qwen25_7b", "gec08b"];
-  return locale === "ru" ? kinds : kinds.filter((kind) => kind !== "t_lite_it21");
-}
-
-function renderLlmModelOptions(values: SettingsFormValues, llmModels: LlmModelInfo[]): string {
-  const kinds = llmModelKindsForLocale(values.ui_locale);
-  return kinds
-    .map((kind) => {
-      const info = llmModels.find((model) => model.kind === kind);
-      const sizeMb = info?.size_mb ?? LLM_MODEL_SIZE_MB[kind];
-      const label = formatLlmModelOptionLabel(kind, sizeMb);
-      return `<option value="${kind}" ${values.local_llm_model === kind ? "selected" : ""}>${escapeHtml(label)}</option>`;
-    })
-    .join("");
-}
-
 export function updateLlmDownloadUi(progress: LlmModelDownloadProgress | null): void {
   const panel = document.querySelector<HTMLElement>("[data-llm-download]");
   if (!panel) {
@@ -638,6 +699,11 @@ export function updateLlmDownloadUi(progress: LlmModelDownloadProgress | null): 
   }
 
   const percent = llmDownloadPercent(progress);
+  if (percent !== null && percent >= 100) {
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
   const hint = panel.querySelector<HTMLElement>("[data-llm-download-hint]");
   if (hint) {
     hint.textContent = progress ? formatDownloadProgress(progress) : "";
@@ -909,7 +975,7 @@ export function renderSettingsForm(
       ${renderStatusQuickSettingsPopover(values, systemNotificationsAvailable)}
       ${renderStatusEventsPopover(activityLog)}
       <div class="tab-panel tab-panel--status ${activeTab === "status" ? "active" : ""}" data-panel="status">
-        ${renderStatusDashboard(values, diagnostics)}
+        ${renderStatusDashboard(values, diagnostics, localSttFamilies, llmModels)}
       </div>
 
       <div class="tab-panel tab-panel--voice ${activeTab === "voice" ? "active" : ""}" data-panel="voice">
@@ -1001,28 +1067,33 @@ export function renderSettingsForm(
           </div>
         </div>
 
-        <label class="field checkbox">
-          <input name="audio_preprocess_enabled" type="checkbox" ${values.audio_preprocess_enabled ? "checked" : ""} />
-          <span>${escapeHtml(t("settings.audioPreprocess"))}</span>
-        </label>
+        <details class="vad-details">
+          <summary>${escapeHtml(t("settings.audioTuningAdvanced"))}</summary>
+          <div class="toggle-grid advanced-toggles">
+            <label class="field checkbox">
+              <input name="audio_preprocess_enabled" type="checkbox" ${values.audio_preprocess_enabled ? "checked" : ""} />
+              <span>${escapeHtml(t("settings.audioPreprocess"))}</span>
+            </label>
 
-        <label class="field checkbox">
-          <input name="audio_noise_reduction_enabled" type="checkbox" ${values.audio_noise_reduction_enabled ? "checked" : ""} ${values.audio_preprocess_enabled ? "" : "disabled"} />
-          <span>${escapeHtml(t("settings.audioNoiseReduction"))}</span>
-        </label>
+            <label class="field checkbox" data-noise-reduction-field ${values.audio_preprocess_enabled ? "" : "hidden"}>
+              <input name="audio_noise_reduction_enabled" type="checkbox" ${values.audio_noise_reduction_enabled ? "checked" : ""} ${values.audio_preprocess_enabled ? "" : "disabled"} />
+              <span>${escapeHtml(t("settings.audioNoiseReduction"))}</span>
+            </label>
+          </div>
 
-        ${renderVadThresholdPanel(
-          values.vad_threshold_mode,
-          values.vad_voice_threshold_percent,
-          values.vad_auto_threshold_percent,
-          values.vad_engine,
-          sileroCompiled && (values.vad_engine !== "silero" || sileroVadReady),
-          diagnostics?.vad_engine,
-          sileroCompiled,
-          sileroVadOnDisk,
-          sileroVadModelDownload,
-          sileroVadDownloadProgressPercent,
-        )}
+          ${renderVadThresholdPanel(
+            values.vad_threshold_mode,
+            values.vad_voice_threshold_percent,
+            values.vad_auto_threshold_percent,
+            values.vad_engine,
+            sileroCompiled && (values.vad_engine !== "silero" || sileroVadReady),
+            diagnostics?.vad_engine,
+            sileroCompiled,
+            sileroVadOnDisk,
+            sileroVadModelDownload,
+            sileroVadDownloadProgressPercent,
+          )}
+        </details>
         </section>
 
         <section class="settings-section settings-section--recognition">
@@ -1087,15 +1158,18 @@ export function renderSettingsForm(
           }
         </div>
 
-        <label class="field advanced-span-2">
-          <span>${escapeHtml(t("settings.whisperPromptPrefix"))}</span>
-          <textarea
-            name="whisper_prompt_prefix"
-            rows="2"
-            maxlength="400"
-            placeholder="${escapeHtml(t("settings.whisperPromptPrefixPlaceholder"))}"
-          >${escapeHtml(values.whisper_prompt_prefix)}</textarea>
-        </label>
+        <details class="vad-details advanced-span-2" ${values.whisper_prompt_prefix.trim() ? "open" : ""}>
+          <summary>${escapeHtml(t("settings.recognitionPromptAdvanced"))}</summary>
+          <label class="field">
+            <textarea
+              name="whisper_prompt_prefix"
+              rows="2"
+              maxlength="400"
+              placeholder="${escapeHtml(t("settings.whisperPromptPrefixPlaceholder"))}"
+              aria-label="${escapeHtml(t("settings.whisperPromptPrefix"))}"
+            >${escapeHtml(values.whisper_prompt_prefix)}</textarea>
+          </label>
+        </details>
 
         </section>
       </div>
@@ -1105,56 +1179,74 @@ export function renderSettingsForm(
           <h3 class="settings-section-title">${escapeHtml(t("tabs.section.textProcessing"))}</h3>
         <div class="advanced-grid">
           <label class="field advanced-span-2">
-            <select
-              name="text_rewrite_provider"
-              data-text-rewrite-provider
-              aria-label="${escapeHtml(t("settings.textRewriteProvider"))}"
-            >
-              <option value="openai" ${values.text_rewrite_provider === "openai" ? "selected" : ""}>${escapeHtml(t("settings.textRewriteProviderOpenai"))}</option>
-              <option value="local" ${values.text_rewrite_provider === "local" ? "selected" : ""} ${localLlmCompiled ? "" : "disabled"}>${escapeHtml(t("settings.textRewriteProviderLocal"))}</option>
-            </select>
-          </label>
-
-          <div class="local-llm-panel llm-only advanced-span-2" data-local-llm-panel ${values.text_rewrite_provider === "local" ? "" : "hidden"}>
-            ${
-              !localLlmCompiled
-                ? `<span class="field-hint">${escapeHtml(t("settings.localLlmNotCompiled"))}</span>`
-                : ""
-            }
-            <label class="field">
-              <span>${escapeHtml(t("settings.llmModelSelect"))}</span>
-              <select name="local_llm_model" data-llm-model-select class="model-select-rich llm-model-select">
-                ${renderLlmModelOptions(values, llmModels)}
-              </select>
-            </label>
-
-            ${renderLlmModelAction(values, llmModels, llmModelDownload, llmDownloadProgressPercent)}
-
-            <label class="field checkbox">
-              <input name="local_llm_use_gpu" type="checkbox" ${values.local_llm_use_gpu ? "checked" : ""} ${localLlmGpuCompiled ? "" : "disabled"} />
-              <span>${escapeHtml(t("settings.llmUseGpu"))}</span>
-            </label>
-          </div>
-
-          <label class="field advanced-span-2">
             <span>${escapeHtml(t("settings.textMode"))}</span>
             <select name="text_processing_mode" data-text-mode-select>
-              ${renderTextModeOptions(values, diagnostics, llmModels)}
+              ${renderTextModeOptions(values)}
             </select>
             <span class="field-hint" data-text-mode-hint>${escapeHtml(textModeHint)}</span>
           </label>
 
-          <label class="field advanced-span-2 ai-skill-field" data-ai-skill-field ${aiSkillEnabled(values, diagnostics, llmModels) ? "" : "hidden"}>
-            <span>${escapeHtml(t("settings.aiSkill"))}</span>
-            <div class="ai-skill-row">
-              <select name="ai_rewrite_skill" data-ai-skill-select ${aiSkillEnabled(values, diagnostics, llmModels) ? "" : "disabled"}>${renderAiSkillOptions(values, aiSkills)}</select>
-              <div class="field-actions">
-                <button type="button" class="icon-btn" data-import-skill title="${escapeHtml(t("settings.aiSkillImport"))}" aria-label="${escapeHtml(t("settings.aiSkillImport"))}" ${aiSkillEnabled(values, diagnostics, llmModels) ? "" : "disabled"}>${iconImport()}</button>
-                <button type="button" class="icon-btn" data-delete-skill title="${escapeHtml(t("settings.aiSkillDelete"))}" aria-label="${escapeHtml(t("settings.aiSkillDelete"))}" ${aiSkillEnabled(values, diagnostics, llmModels) && values.ai_rewrite_skill ? "" : "disabled"}>${iconTrash()}</button>
-                <button type="button" class="icon-btn" data-open-skill-catalog title="${escapeHtml(t("settings.aiSkillBrowseCatalog"))}" aria-label="${escapeHtml(t("settings.aiSkillBrowseCatalog"))}" ${aiSkillEnabled(values, diagnostics, llmModels) ? "" : "disabled"}>${iconPlus()}</button>
-              </div>
+          <div class="advanced-span-2 advanced-grid" data-ai-rewrite-section ${AI_TEXT_MODES.has(values.text_processing_mode) ? "" : "hidden"}>
+            <label class="field advanced-span-2">
+              <span>${escapeHtml(t("settings.textRewriteProvider"))}</span>
+              <select
+                name="text_rewrite_provider"
+                data-text-rewrite-provider
+                aria-label="${escapeHtml(t("settings.textRewriteProvider"))}"
+              >
+                <option value="openai" ${values.text_rewrite_provider === "openai" ? "selected" : ""}>${escapeHtml(t("settings.textRewriteProviderOpenai"))}</option>
+                <option value="local" ${values.text_rewrite_provider === "local" ? "selected" : ""} ${localLlmCompiled ? "" : "disabled"}>${escapeHtml(t("settings.textRewriteProviderLocal"))}</option>
+              </select>
+            </label>
+
+            <label class="field advanced-span-2" data-openai-rewrite-model-panel ${AI_TEXT_MODES.has(values.text_processing_mode) && values.text_rewrite_provider === "openai" ? "" : "hidden"}>
+              <span>${escapeHtml(t("settings.openaiRewriteModel"))}</span>
+              <select name="openai_rewrite_model" data-openai-rewrite-model-select>
+                ${renderOpenAiRewriteModelOptions(values.openai_rewrite_model)}
+              </select>
+            </label>
+
+            <div class="local-llm-panel llm-only advanced-span-2" data-local-llm-panel ${AI_TEXT_MODES.has(values.text_processing_mode) && values.text_rewrite_provider === "local" ? "" : "hidden"}>
+              ${
+                !localLlmCompiled
+                  ? `<span class="field-hint">${escapeHtml(t("settings.localLlmNotCompiled"))}</span>`
+                  : ""
+              }
+              ${renderLlmModelPicker(
+                values.local_llm_model,
+                values.ui_locale,
+                llmModels,
+                llmModelDownload,
+                llmDownloadProgressPercent,
+              )}
+
+              <label class="field checkbox">
+                <input name="local_llm_use_gpu" type="checkbox" ${values.local_llm_use_gpu ? "checked" : ""} ${localLlmGpuCompiled ? "" : "disabled"} />
+                <span>${escapeHtml(t("settings.llmUseGpu"))}</span>
+              </label>
+
+              <div data-llm-moe-host>${renderLlmMoeCpuLayersField(
+                values.local_llm_model,
+                values.local_llm_n_cpu_moe,
+                values.local_llm_use_gpu,
+                llmModels,
+                localLlmGpuCompiled,
+                localLlmCompiled,
+              )}</div>
             </div>
-          </label>
+
+            <label class="field advanced-span-2 ai-skill-field" data-ai-skill-field ${values.text_processing_mode === "custom_skill" ? "" : "hidden"}>
+              <span>${escapeHtml(t("settings.aiSkill"))}</span>
+              <div class="ai-skill-row">
+                <select name="ai_rewrite_skill" data-ai-skill-select ${aiSkillEnabled(values, diagnostics, llmModels) ? "" : "disabled"}>${renderAiSkillOptions(values, aiSkills)}</select>
+                <div class="field-actions">
+                  <button type="button" class="icon-btn" data-import-skill title="${escapeHtml(t("settings.aiSkillImport"))}" aria-label="${escapeHtml(t("settings.aiSkillImport"))}" ${aiSkillEnabled(values, diagnostics, llmModels) ? "" : "disabled"}>${iconImport()}</button>
+                  <button type="button" class="icon-btn" data-delete-skill title="${escapeHtml(t("settings.aiSkillDelete"))}" aria-label="${escapeHtml(t("settings.aiSkillDelete"))}" ${aiSkillEnabled(values, diagnostics, llmModels) && values.ai_rewrite_skill ? "" : "disabled"}>${iconTrash()}</button>
+                  <button type="button" class="icon-btn" data-open-skill-catalog title="${escapeHtml(t("settings.aiSkillBrowseCatalog"))}" aria-label="${escapeHtml(t("settings.aiSkillBrowseCatalog"))}" ${aiSkillEnabled(values, diagnostics, llmModels) ? "" : "disabled"}>${iconPlus()}</button>
+                </div>
+              </div>
+            </label>
+          </div>
         </div>
         </section>
 
@@ -1344,9 +1436,15 @@ export function readSettingsForm(form: HTMLFormElement): SettingsFormValues {
     text_rewrite_provider: String(
       data.get("text_rewrite_provider") ?? "openai",
     ) as TextRewriteProvider,
+    openai_rewrite_model: String(
+      data.get("openai_rewrite_model") ?? "gpt-4.1-mini",
+    ),
     local_llm_model: String(data.get("local_llm_model") ?? "qwen3_4b") as LlmModelKind,
     llm_model_exists: false,
     local_llm_use_gpu: data.get("local_llm_use_gpu") === "on",
+    local_llm_n_cpu_moe: clampLlmMoeCpuLayers(
+      Number(data.get("local_llm_n_cpu_moe") ?? 40) || 0,
+    ),
     ai_rewrite_skill: String(data.get("ai_rewrite_skill") ?? ""),
     whisper_prompt_prefix: String(data.get("whisper_prompt_prefix") ?? ""),
     data_storage_dir: getState().dataStorageDir.trim(),
@@ -1722,6 +1820,8 @@ export function bindSegmentationMsSliders(form: HTMLFormElement): void {
     };
     slider.addEventListener("input", update);
   });
+
+  bindLlmMoeSliders(form);
 }
 
 function shortenDeviceLabel(value: string): string {

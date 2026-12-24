@@ -8,6 +8,8 @@ struct SessionState {
     active: bool,
     /// Exact text inserted in phase 1 (concatenated per segment, no extra separators).
     injected_text: String,
+    /// Trailing chars in the focused field (streaming live inject); 0 = use `injected_text` length.
+    injected_trailing_chars: u32,
     press_enter: bool,
 }
 
@@ -52,6 +54,31 @@ fn split_non_duplicate_append(existing: &str, incoming: &str) -> Vec<String> {
     }
 
     vec![incoming.to_string()]
+}
+
+/// Batch segments append; streaming finals often carry the full committed transcript so far.
+fn merge_phase1_text(existing: &str, incoming: &str) -> String {
+    let existing_trim = existing.trim();
+    let incoming_trim = incoming.trim();
+    if incoming_trim.is_empty() {
+        return existing.to_string();
+    }
+    if existing_trim.is_empty() {
+        return incoming.to_string();
+    }
+    if incoming_trim.starts_with(existing_trim) || existing_trim.starts_with(incoming_trim) {
+        if incoming_trim.len() >= existing_trim.len() {
+            incoming.to_string()
+        } else {
+            existing.to_string()
+        }
+    } else {
+        let mut merged = existing.to_string();
+        for fragment in split_non_duplicate_append(existing, incoming) {
+            merged.push_str(&fragment);
+        }
+        merged
+    }
 }
 
 impl PttPostprocessSession {
@@ -114,8 +141,9 @@ impl PttPostprocessSession {
         let Ok(mut state) = self.inner.lock() else {
             return;
         };
+        // begin_session can be skipped if the controller lock was busy on PTT press.
         if !state.active {
-            return;
+            state.active = true;
         }
         if text.is_empty() {
             if press_enter {
@@ -124,16 +152,24 @@ impl PttPostprocessSession {
             return;
         }
 
-        for fragment in split_non_duplicate_append(&state.injected_text, text) {
-            state.injected_text.push_str(&fragment);
-        }
-        state.injected_text = ensure_spaces_after_punctuation(&state.injected_text);
+        state.injected_text =
+            ensure_spaces_after_punctuation(&merge_phase1_text(&state.injected_text, text));
         if press_enter {
             state.press_enter = true;
         }
     }
 
-    pub fn take_finish_snapshot(&self) -> Option<(String, bool)> {
+    /// Live streaming inject: backspace count must match the field, not only the session buffer.
+    pub fn set_injected_trailing_chars(&self, chars: u32) {
+        let Ok(mut state) = self.inner.lock() else {
+            return;
+        };
+        if chars > 0 {
+            state.injected_trailing_chars = chars;
+        }
+    }
+
+    pub fn take_finish_snapshot(&self) -> Option<(String, bool, u32)> {
         let Ok(mut state) = self.inner.lock() else {
             return None;
         };
@@ -142,10 +178,14 @@ impl PttPostprocessSession {
             return None;
         }
 
-        let snapshot = (
-            std::mem::take(&mut state.injected_text),
-            state.press_enter,
-        );
+        let text = std::mem::take(&mut state.injected_text);
+        let rollback_chars = if state.injected_trailing_chars > 0 {
+            state.injected_trailing_chars
+        } else {
+            text.chars().count() as u32
+        };
+        state.injected_trailing_chars = 0;
+        let snapshot = (text, state.press_enter, rollback_chars);
         state.press_enter = false;
         state.active = false;
         Some(snapshot)
@@ -165,10 +205,31 @@ mod tests {
 
         assert_eq!(session.inner.lock().unwrap().injected_text, "Hello world Second phrase ");
 
-        let (text, enter) = session.take_finish_snapshot().unwrap();
+        let (text, enter, rollback) = session.take_finish_snapshot().unwrap();
         assert_eq!(text, "Hello world Second phrase ");
+        assert_eq!(rollback, "Hello world Second phrase ".chars().count() as u32);
         assert!(!enter);
         assert!(!session.is_active());
+    }
+
+    #[test]
+    fn streaming_cumulative_display_replaces_prefix_instead_of_duplicating() {
+        let session = PttPostprocessSession::new();
+        session.begin_session();
+        session.record_phase1_injection("hello", false);
+        session.record_phase1_injection("hello world", false);
+        assert_eq!(session.inner.lock().unwrap().injected_text, "hello world");
+        session.set_injected_trailing_chars(11);
+        let (text, _, rollback) = session.take_finish_snapshot().unwrap();
+        assert_eq!(text, "hello world");
+        assert_eq!(rollback, 11);
+    }
+
+    #[test]
+    fn records_phase1_without_explicit_begin_session() {
+        let session = PttPostprocessSession::new();
+        session.record_phase1_injection("Hello ", false);
+        assert!(session.has_injected_text());
     }
 
     #[test]

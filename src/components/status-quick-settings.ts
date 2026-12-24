@@ -2,6 +2,7 @@ import { t } from "../i18n";
 import { escapeHtml } from "../lib/html";
 import { iconSettings } from "./icons";
 import { syncStatusOverlayPopoverPosition } from "./status-overlay-layout";
+import { setStatusEventsOpen } from "./status-events";
 
 let panelOpen = false;
 
@@ -12,7 +13,7 @@ export function isStatusQuickSettingsOpen(): boolean {
 export function setStatusQuickSettingsOpen(open: boolean): void {
   panelOpen = open;
   if (open) {
-    void import("./status-events").then((m) => m.setStatusEventsOpen(false));
+    setStatusEventsOpen(false);
   }
   syncStatusQuickSettingsDom();
 }

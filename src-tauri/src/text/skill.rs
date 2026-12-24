@@ -11,7 +11,7 @@ use tracing::warn;
 use crate::app::events;
 use crate::error::ConfigError;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 pub struct AiSkillInfo {
     pub filename: String,
     pub name: String,
@@ -196,7 +196,7 @@ pub fn load_skill_body(filename: Option<&str>) -> Result<Option<String>, ConfigE
     let contents = fs::read_to_string(&path)
         .map_err(|error| ConfigError::Read(format!("{}: {error}", path.display())))?;
     let (_, _, body) = parse_skill_markdown(&contents, filename);
-    let body = body.trim().to_string();
+    let body = normalize_skill_body(&body);
     if body.is_empty() {
         return Ok(None);
     }
@@ -212,6 +212,24 @@ pub fn load_skill_body(filename: Option<&str>) -> Result<Option<String>, ConfigE
     }
 
     Ok(Some(body))
+}
+
+/// Drops stock Veyro skill boilerplate that can contradict translation / transform skills.
+fn normalize_skill_body(body: &str) -> String {
+    const SAME_LANGUAGE_BOILERPLATE: &str =
+        "Raw speech-to-text output; respond in the same language as the dictation unless this skill says otherwise.";
+
+    body.lines()
+        .filter(|line| {
+            let trimmed = line.trim();
+            !trimmed.is_empty()
+                && trimmed != SAME_LANGUAGE_BOILERPLATE
+                && !trimmed.eq_ignore_ascii_case(SAME_LANGUAGE_BOILERPLATE)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
 }
 
 /// True when the skill file exists and has a non-empty prompt body (after frontmatter).
@@ -482,6 +500,14 @@ mod tests {
         assert_eq!(name, "custom.md");
         assert!(description.is_empty());
         assert_eq!(body, markdown);
+    }
+
+    #[test]
+    fn normalize_skill_body_strips_same_language_boilerplate() {
+        let body = "Translate to English\n\nRaw speech-to-text output; respond in the same language as the dictation unless this skill says otherwise.\n\nReturn only the English text.";
+        let normalized = normalize_skill_body(body);
+        assert!(normalized.contains("Translate to English"));
+        assert!(!normalized.contains("same language as the dictation"));
     }
 
     #[test]

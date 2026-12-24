@@ -8,6 +8,8 @@ use tracing::warn;
 use crate::audio::segment::AudioSegment;
 use crate::settings::{AppSettings, LocalSttEngine};
 #[cfg(feature = "local-sherpa-stt")]
+use crate::settings::{variant_spec, LocalSttStreamingBackend};
+#[cfg(feature = "local-sherpa-stt")]
 use crate::transcription::local_stt_model_store;
 use crate::transcription::models::{TranscriptionOptions, TranscriptionResult};
 use crate::transcription::openai::OpenAITranscriptionProvider;
@@ -15,6 +17,8 @@ use crate::transcription::provider::{TranscriptionError, TranscriptionProvider};
 
 #[cfg(feature = "local-sherpa-stt")]
 use crate::transcription::local_sherpa::LocalSherpaProvider;
+#[cfg(feature = "local-sherpa-stt")]
+use crate::transcription::local_sherpa_online::LocalSherpaOnlineProvider;
 #[cfg(feature = "local-whisper")]
 use crate::transcription::local::{LocalWhisperConfig, LocalWhisperProvider};
 #[cfg(feature = "local-whisper")]
@@ -127,6 +131,8 @@ fn create_sherpa_transcriber(
     #[cfg(feature = "local-sherpa-stt")]
     {
         let variant = settings.local_stt_variant();
+        let streaming_online =
+            variant_spec(variant).streaming_backend == LocalSttStreamingBackend::SherpaOnline;
         match local_stt_model_store::effective_sherpa_bundle_dir(settings, variant) {
             Ok(path) => {
                 if local_stt_model_store::bundle_ready_for_settings(settings, variant) {
@@ -136,6 +142,13 @@ fn create_sherpa_transcriber(
                         "sherpa STT bundle not found at {} — download required",
                         path.display()
                     );
+                }
+                if streaming_online {
+                    return Arc::new(LocalSherpaOnlineProvider::new_with_bundle(
+                        settings.clone(),
+                        path,
+                        cancel,
+                    ));
                 }
                 Arc::new(LocalSherpaProvider::new_with_bundle(
                     settings.clone(),

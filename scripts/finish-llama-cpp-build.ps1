@@ -58,10 +58,11 @@ function Invoke-LlamaCppCmakeTarget {
     )
 
     # Visual Studio generator: ExternalProject steps race unless MSBuild is single-process.
+    $cmakeConfig = if ($Profile -eq "debug") { "RelWithDebInfo" } else { "Release" }
     $previousEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        $buildOutput = & $realCmake --build $CmakeBuild --target $Target --config Release --parallel $Parallel -- /m:1 /p:BuildInParallel=false 2>&1
+        $buildOutput = & $realCmake --build $CmakeBuild --target $Target --config $cmakeConfig --parallel $Parallel -- /m:1 /p:BuildInParallel=false 2>&1
         $script:LastLlamaCmakeExit = [int]$LASTEXITCODE
     } finally {
         $ErrorActionPreference = $previousEap

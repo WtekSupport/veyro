@@ -30,7 +30,9 @@ mod tools;
 mod tray;
 mod window;
 pub mod vad;
+pub mod ipc_specta;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use app::activity_log::{ActivityLevel, ActivityLogEntry};
@@ -82,6 +84,7 @@ fn configure_llm_dll_search(app: &AppHandle) {
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_status(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<StatusSnapshot, String> {
     ctx.inner()
         .controller
@@ -177,6 +180,11 @@ pub(crate) fn apply_audio_action(
             result
         }
         AudioAction::Restart => {
+            if ctx.controller.try_lock().ok().is_some_and(|c| {
+                c.is_push_to_talk_active() || crate::game_input::toggle_capture_active()
+            }) {
+                ctx.reset_ptt_capture_session(Some(app));
+            }
             let (source, mode, vad_config) = {
                 let controller = ctx
                     .controller
@@ -370,17 +378,22 @@ pub(crate) fn apply_ptt_active(
         };
         join_vad_worker(vad_join);
         drop(_audio_callbacks);
-        if let Ok(controller) = ctx.controller.try_lock() {
-            if controller.settings().ai_postprocess_mode().is_some() {
-                ctx.ptt_postprocess.begin_session();
-            }
+        let ai_postprocess = ctx
+            .controller
+            .try_lock()
+            .ok()
+            .and_then(|c| c.settings().ai_postprocess_mode());
+        if ai_postprocess.is_some() {
+            ctx.ptt_postprocess.begin_session();
         }
         if let Ok(audio) = ctx.audio.lock() {
-            let segment_on_silence = ctx
+            let ptt_settings = ctx
                 .controller
                 .try_lock()
-                .ok()
-                .is_some_and(|c| c.settings().push_to_talk && !c.settings().ptt_hold);
+                .map(|c| c.settings().clone())
+                .unwrap_or_default();
+            let segment_on_silence =
+                ptt_settings.push_to_talk && !crate::settings::should_use_streaming_stt(&ptt_settings);
             audio.set_ptt_vad_segments_on_silence(segment_on_silence);
         }
         let capture_status = ctx.audio.lock().ok().map(|audio| {
@@ -425,6 +438,22 @@ pub(crate) fn complete_ptt_release(
     app: &AppHandle,
     flush_rx: Option<crossbeam_channel::Receiver<crate::audio::segment::AudioSegment>>,
 ) -> Result<bool, error::AppError> {
+    if ctx.streaming_stt.is_active() {
+        let produced = app
+            .try_state::<std::sync::Arc<crate::app::context::AppContext>>()
+            .map(|state| ctx.streaming_stt.end_utterance_and_drain(app, &state, 800))
+            .unwrap_or(false);
+        if let Some(state) = app.try_state::<std::sync::Arc<crate::app::context::AppContext>>() {
+            ctx.streaming_stt.stop_after_drain(app, &state);
+        } else {
+            ctx.streaming_stt.stop();
+        }
+        ctx.sync_streaming_audio_tap();
+        if produced {
+            return Ok(true);
+        }
+    }
+
     let mut flushed = flush_rx.and_then(|rx| {
         let (segment, rx) = crate::audio::pipeline::AudioPipeline::wait_for_ptt_flush(rx);
         if let Ok(mut audio) = ctx.audio.lock() {
@@ -434,18 +463,11 @@ pub(crate) fn complete_ptt_release(
     });
 
     if flushed.is_none() {
-        let deferred_ai = ctx
-            .controller
-            .try_lock()
+        flushed = ctx
+            .audio
+            .lock()
             .ok()
-            .and_then(|c| c.settings().ai_postprocess_mode())
-            .is_some();
-        flushed = ctx.audio.lock().ok().and_then(|mut audio| {
-            if deferred_ai {
-                audio.drain_pending_segments();
-            }
-            audio.poll_ptt_segment()
-        });
+            .and_then(|audio| audio.poll_ptt_segment());
     }
 
     if let Some(segment) = flushed {
@@ -564,6 +586,7 @@ async fn apply_audio_action_async(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_settings(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<AppSettings, String> {
     ctx.inner()
         .controller
@@ -573,6 +596,7 @@ fn get_settings(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<AppSettings, S
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn update_settings(
     app: AppHandle,
     ctx: tauri::State<'_, Arc<AppContext>>,
@@ -712,6 +736,7 @@ async fn update_settings(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_homemaker_local_setup(
     ctx: tauri::State<'_, Arc<AppContext>>,
 ) -> Result<HomemakerLocalSetup, String> {
@@ -723,6 +748,7 @@ fn get_homemaker_local_setup(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_homemaker_hotkey_presets() -> Vec<String> {
     setup::homemaker_hotkey_presets()
         .iter()
@@ -731,6 +757,7 @@ fn get_homemaker_hotkey_presets() -> Vec<String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn recover_engine(
     app: AppHandle,
     ctx: tauri::State<'_, Arc<AppContext>>,
@@ -775,6 +802,7 @@ async fn recover_engine(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_devices() -> Result<Vec<String>, String> {
     audio::list_devices()
         .map(|devices| devices.into_iter().map(|device| device.name).collect())
@@ -782,11 +810,13 @@ fn get_devices() -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_loopback_apps() -> audio::LoopbackAppsResponse {
     audio::list_loopback_apps()
 }
 
 #[tauri::command]
+#[specta::specta]
 fn prewarm_microphone(
     app: AppHandle,
     ctx: tauri::State<'_, Arc<AppContext>>,
@@ -809,6 +839,7 @@ fn prewarm_microphone(
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn force_unload_local_models(
     app: AppHandle,
     ctx: tauri::State<'_, Arc<AppContext>>,
@@ -822,6 +853,7 @@ async fn force_unload_local_models(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn prewarm_local_models(
     app: AppHandle,
     ctx: tauri::State<'_, Arc<AppContext>>,
@@ -837,21 +869,25 @@ fn prewarm_local_models(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn set_api_key(key: String) -> Result<(), String> {
     save_api_key(&key).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
+#[specta::specta]
 fn clear_api_key_command() -> Result<(), String> {
     clear_api_key().map_err(|error| error.to_string())
 }
 
 #[tauri::command]
+#[specta::specta]
 fn has_api_key_command() -> bool {
     has_api_key()
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_diagnostics(
     app: AppHandle,
     ctx: tauri::State<'_, Arc<AppContext>>,
@@ -860,6 +896,7 @@ fn get_diagnostics(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn ensure_mic_monitor(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<(), String> {
     let inner = ctx.inner();
     let device = {
@@ -880,13 +917,14 @@ fn ensure_mic_monitor(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<(), Stri
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_mic_level(ctx: tauri::State<'_, Arc<AppContext>>) -> u32 {
     use crate::audio::level::mic_level_percent;
 
     mic_level_percent(&ctx.inner().mic_level).min(100)
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, specta::Type)]
 struct MicMonitorSnapshot {
     level_percent: u8,
     speech_active: bool,
@@ -898,6 +936,7 @@ struct MicMonitorSnapshot {
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_mic_monitor_snapshot(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<MicMonitorSnapshot, String> {
     use crate::audio::level::mic_level_percent;
 
@@ -937,6 +976,7 @@ fn get_mic_monitor_snapshot(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<Mi
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn calibrate_vad_threshold(
     app: AppHandle,
     ctx: tauri::State<'_, Arc<AppContext>>,
@@ -994,17 +1034,19 @@ async fn calibrate_vad_threshold(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_activity_log(ctx: tauri::State<'_, Arc<AppContext>>) -> Vec<ActivityLogEntry> {
     ctx.inner().activity_log.snapshot()
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, specta::Type)]
 struct WhisperModelStatus {
     path: String,
     exists: bool,
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_whisper_model_status(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<WhisperModelStatus, String> {
     let settings = settings_for_models_dir(ctx.inner())?;
     let variant = crate::settings::normalize_variant(crate::settings::LocalSttVariant::new(
@@ -1020,11 +1062,13 @@ fn get_whisper_model_status(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<Wh
 }
 
 #[tauri::command]
+#[specta::specta]
 fn list_transcription_languages() -> Vec<transcription::TranscriptionLanguage> {
     transcription::list_transcription_languages()
 }
 
 #[tauri::command]
+#[specta::specta]
 fn list_whisper_models(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<Vec<model_store::WhisperModelInfo>, String> {
     let settings = ctx
         .inner()
@@ -1037,6 +1081,7 @@ fn list_whisper_models(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<Vec<mod
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn download_whisper_model(
     app: AppHandle,
     ctx: tauri::State<'_, Arc<AppContext>>,
@@ -1090,6 +1135,7 @@ async fn download_whisper_model(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn list_local_stt_models(
     ctx: tauri::State<'_, Arc<AppContext>>,
 ) -> Result<Vec<transcription::local_stt_model_store::LocalSttModelInfo>, String> {
@@ -1098,11 +1144,31 @@ fn list_local_stt_models(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn list_local_stt_families() -> Vec<transcription::local_stt_model_store::LocalSttFamilyInfo> {
     transcription::local_stt_model_store::list_families()
 }
 
 #[tauri::command]
+#[specta::specta]
+fn stt_family_plate_i18n_key(family: crate::settings::LocalSttFamily) -> String {
+    family.plate_i18n_key().to_string()
+}
+
+#[tauri::command]
+#[specta::specta]
+fn local_stt_quant_i18n_key(quant: crate::settings::LocalSttQuant) -> String {
+    quant.label_i18n_key().to_string()
+}
+
+#[tauri::command]
+#[specta::specta]
+fn llm_model_plate_i18n_key(kind: LlmModelKind) -> String {
+    kind.plate_i18n_key().to_string()
+}
+
+#[tauri::command]
+#[specta::specta]
 fn describe_local_stt_variant(
     ctx: tauri::State<'_, Arc<AppContext>>,
     family: crate::settings::LocalSttFamily,
@@ -1117,6 +1183,7 @@ fn describe_local_stt_variant(
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn download_local_stt_model(
     app: AppHandle,
     ctx: tauri::State<'_, Arc<AppContext>>,
@@ -1127,6 +1194,7 @@ async fn download_local_stt_model(
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn download_local_stt_variant(
     app: AppHandle,
     ctx: tauri::State<'_, Arc<AppContext>>,
@@ -1193,6 +1261,7 @@ fn settings_for_models_dir(ctx: &AppContext) -> Result<crate::settings::AppSetti
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_whisper_models_dir(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<String, String> {
     let settings = settings_for_models_dir(ctx.inner())?;
     model_store::resolve_models_dir(&settings)
@@ -1201,19 +1270,21 @@ fn get_whisper_models_dir(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<Stri
 }
 
 #[tauri::command]
+#[specta::specta]
 fn pick_whisper_models_dir() -> Result<Option<String>, String> {
     Ok(rfd::FileDialog::new()
         .pick_folder()
         .map(|path| path.to_string_lossy().to_string()))
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, specta::Type)]
 struct LlmModelStatus {
     path: String,
     exists: bool,
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_llm_model_status(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<LlmModelStatus, String> {
     let settings = ctx
         .inner()
@@ -1230,6 +1301,7 @@ fn get_llm_model_status(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<LlmMod
 }
 
 #[tauri::command]
+#[specta::specta]
 fn list_llm_models(
     ctx: tauri::State<'_, Arc<AppContext>>,
 ) -> Result<Vec<llm_model_store::LlmModelInfo>, String> {
@@ -1244,6 +1316,7 @@ fn list_llm_models(
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn download_llm_model(
     app: AppHandle,
     ctx: tauri::State<'_, Arc<AppContext>>,
@@ -1308,6 +1381,7 @@ async fn download_llm_model(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_llm_models_dir(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<String, String> {
     let settings = settings_for_models_dir(ctx.inner())?;
     llm_model_store::resolve_models_dir(&settings)
@@ -1316,13 +1390,14 @@ fn get_llm_models_dir(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<String, 
 }
 
 #[tauri::command]
+#[specta::specta]
 fn pick_llm_models_dir() -> Result<Option<String>, String> {
     Ok(rfd::FileDialog::new()
         .pick_folder()
         .map(|path| path.to_string_lossy().to_string()))
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, specta::Type)]
 struct SileroTeModelStatus {
     path: String,
     exists: bool,
@@ -1333,6 +1408,7 @@ struct SileroTeModelStatus {
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_silero_te_model_status(
     ctx: tauri::State<'_, Arc<AppContext>>,
 ) -> Result<SileroTeModelStatus, String> {
@@ -1365,6 +1441,7 @@ fn get_silero_te_model_status(
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn download_silero_te_model(
     app: AppHandle,
     ctx: tauri::State<'_, Arc<AppContext>>,
@@ -1459,7 +1536,7 @@ async fn download_silero_te_model(
     }
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, specta::Type)]
 struct SileroVadModelStatus {
     path: String,
     exists: bool,
@@ -1467,6 +1544,7 @@ struct SileroVadModelStatus {
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_diarization_model_status(
     ctx: tauri::State<'_, Arc<AppContext>>,
 ) -> Result<diarization::DiarizationModelStatus, String> {
@@ -1475,6 +1553,7 @@ fn get_diarization_model_status(
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn download_diarization_model(
     app: AppHandle,
     ctx: tauri::State<'_, Arc<AppContext>>,
@@ -1537,6 +1616,7 @@ async fn download_diarization_model(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_silero_vad_model_status(
     ctx: tauri::State<'_, Arc<AppContext>>,
 ) -> Result<SileroVadModelStatus, String> {
@@ -1563,6 +1643,7 @@ fn get_silero_vad_model_status(
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn download_silero_vad_model(
     app: AppHandle,
     ctx: tauri::State<'_, Arc<AppContext>>,
@@ -1618,21 +1699,25 @@ async fn download_silero_vad_model(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn list_ai_skills() -> Result<Vec<AiSkillInfo>, String> {
     list_skills().map_err(|error| error.to_string())
 }
 
 #[tauri::command]
+#[specta::specta]
 fn open_ai_skills_folder() -> Result<(), String> {
     open_skills_folder().map_err(|error| error.to_string())
 }
 
 #[tauri::command]
+#[specta::specta]
 fn import_ai_skill(from_path: String) -> Result<AiSkillInfo, String> {
     import_skill(&from_path).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
+#[specta::specta]
 fn delete_ai_skill(app: AppHandle, filename: String) -> Result<(), String> {
     delete_skill(&filename).map_err(|error| error.to_string())?;
     app::events::emit_skills_changed(&app);
@@ -1640,26 +1725,31 @@ fn delete_ai_skill(app: AppHandle, filename: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_skill_import_flow_snapshot() -> Option<app::events::SkillImportFlowPayload> {
     deeplink::get_skill_import_flow_snapshot()
 }
 
 #[tauri::command]
+#[specta::specta]
 fn confirm_deeplink_skill_import() -> bool {
     deeplink::confirm_deeplink_skill_import()
 }
 
 #[tauri::command]
+#[specta::specta]
 fn cancel_deeplink_skill_import(app: AppHandle) {
     deeplink::cancel_deeplink_skill_import(&app);
 }
 
 #[tauri::command]
+#[specta::specta]
 fn skill_import_ui_ready(app: AppHandle) {
     deeplink::replay_skill_import_flow(&app);
 }
 
 #[tauri::command]
+#[specta::specta]
 fn pick_and_import_ai_skill() -> Result<AiSkillInfo, String> {
     let Some(path) = rfd::FileDialog::new()
         .add_filter("Markdown", &["md"])
@@ -1671,16 +1761,19 @@ fn pick_and_import_ai_skill() -> Result<AiSkillInfo, String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_app_info() -> AppInfo {
     info::app_info()
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_third_party_licenses() -> Vec<ThirdPartyLicense> {
     info::third_party_licenses()
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn open_about_window(app: AppHandle) -> Result<(), String> {
     if window::is_initializing(&app) {
         let handle = app.clone();
@@ -1696,6 +1789,7 @@ async fn open_about_window(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn open_tools_window(app: AppHandle) -> Result<(), String> {
     if window::is_initializing(&app) {
         let handle = app.clone();
@@ -1711,6 +1805,7 @@ async fn open_tools_window(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn open_voice_files_tool_window(app: AppHandle) -> Result<(), String> {
     let handle = app.clone();
     window::await_on_main_thread(&app, move || window::show_voice_files_tool_window(&handle))
@@ -1718,6 +1813,7 @@ async fn open_voice_files_tool_window(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn open_dictation_transcripts_tool_window(app: AppHandle) -> Result<(), String> {
     let handle = app.clone();
     window::await_on_main_thread(&app, move || {
@@ -1727,6 +1823,7 @@ async fn open_dictation_transcripts_tool_window(app: AppHandle) -> Result<(), St
 }
 
 #[tauri::command]
+#[specta::specta]
 fn list_dictation_transcripts(
     app: AppHandle,
 ) -> Vec<crate::tools::dictation_transcripts::TranscriptEntry> {
@@ -1737,6 +1834,7 @@ fn list_dictation_transcripts(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_dictation_transcript(
     id: String,
 ) -> Option<crate::tools::dictation_transcripts::TranscriptEntry> {
@@ -1744,6 +1842,7 @@ fn get_dictation_transcript(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn remove_dictation_transcript(
     id: String,
 ) -> Result<Vec<crate::tools::dictation_transcripts::TranscriptEntry>, String> {
@@ -1751,12 +1850,14 @@ fn remove_dictation_transcript(
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn open_audio_srt_tool_window(app: AppHandle) -> Result<(), String> {
     let handle = app.clone();
     window::await_on_main_thread(&app, move || window::show_audio_srt_tool_window(&handle)).await?
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn open_speech_analysis_tool_window(app: AppHandle) -> Result<(), String> {
     let handle = app.clone();
     window::await_on_main_thread(&app, move || window::show_speech_analysis_tool_window(&handle))
@@ -1764,6 +1865,15 @@ async fn open_speech_analysis_tool_window(app: AppHandle) -> Result<(), String> 
 }
 
 #[tauri::command]
+#[specta::specta]
+async fn open_mcp_voice_console_tool_window(app: AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    window::await_on_main_thread(&app, move || window::show_mcp_voice_console_tool_window(&handle))
+        .await?
+}
+
+#[tauri::command]
+#[specta::specta]
 async fn analyze_speech_analysis_file(
     app: tauri::AppHandle,
     path: String,
@@ -1780,6 +1890,7 @@ async fn analyze_speech_analysis_file(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn list_speech_analysis_models(
     ctx: tauri::State<'_, Arc<AppContext>>,
     lang: Option<String>,
@@ -1788,6 +1899,7 @@ fn list_speech_analysis_models(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn speech_analysis_resolve_plan(
     ctx: tauri::State<'_, Arc<AppContext>>,
     lang: Option<String>,
@@ -1797,6 +1909,7 @@ fn speech_analysis_resolve_plan(
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn speech_analysis_ensure_models(
     app: tauri::AppHandle,
     ctx: tauri::State<'_, Arc<AppContext>>,
@@ -1807,6 +1920,7 @@ async fn speech_analysis_ensure_models(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn speech_analysis_load_disk_cache(
     ctx: tauri::State<'_, Arc<AppContext>>,
     path_key: String,
@@ -1815,11 +1929,13 @@ fn speech_analysis_load_disk_cache(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn list_speech_analysis_speaker_profiles() -> Vec<tools::SpeakerProfileSummary> {
     tools::list_speech_analysis_speaker_profiles()
 }
 
 #[tauri::command]
+#[specta::specta]
 fn create_speech_analysis_speaker_profile(
     label: String,
 ) -> Result<tools::SpeakerProfileSummary, String> {
@@ -1827,11 +1943,13 @@ fn create_speech_analysis_speaker_profile(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn list_speech_analysis_tongue_twisters() -> Vec<tools::TongueTwisterPreset> {
     tools::list_speech_analysis_tongue_twisters()
 }
 
 #[tauri::command]
+#[specta::specta]
 fn pick_speech_analysis_save_path(
     default_name: String,
     extension: String,
@@ -1841,6 +1959,7 @@ fn pick_speech_analysis_save_path(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn export_speech_analysis_report(
     path: String,
     report: tools::SpeechAnalysisReport,
@@ -1854,6 +1973,7 @@ fn export_speech_analysis_report(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn pick_voice_files() -> Result<Vec<String>, String> {
     Ok(rfd::FileDialog::new()
         .add_filter(
@@ -1871,6 +1991,7 @@ fn pick_voice_files() -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn transcribe_voice_file(
     app: tauri::AppHandle,
     path: String,
@@ -1887,6 +2008,7 @@ async fn transcribe_voice_file(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn enqueue_voice_file(
     app: AppHandle,
     ctx: tauri::State<'_, Arc<AppContext>>,
@@ -1909,6 +2031,7 @@ fn enqueue_voice_file(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn register_voice_index_paths(
     app: AppHandle,
     paths: Vec<String>,
@@ -1917,26 +2040,31 @@ fn register_voice_index_paths(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_voice_queue() -> tools::voice_watch::VoiceQueueSnapshot {
     tools::voice_watch::get_queue_snapshot()
 }
 
 #[tauri::command]
+#[specta::specta]
 fn list_voice_history() -> Vec<tools::voice_watch::HistoryEntry> {
     tools::voice_watch::list_history()
 }
 
 #[tauri::command]
+#[specta::specta]
 fn clear_voice_history() -> Result<(), String> {
     tools::voice_watch::clear_history()
 }
 
 #[tauri::command]
+#[specta::specta]
 fn delete_voice_history_entry(id: String) -> Result<Vec<tools::voice_watch::HistoryEntry>, String> {
     tools::voice_watch::delete_history_entry(&id)
 }
 
 #[tauri::command]
+#[specta::specta]
 fn remove_voice_index_entry(
     app: AppHandle,
     id: String,
@@ -1945,6 +2073,7 @@ fn remove_voice_index_entry(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn retry_voice_history_entry(
     app: AppHandle,
     ctx: tauri::State<'_, Arc<AppContext>>,
@@ -1955,11 +2084,13 @@ fn retry_voice_history_entry(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_voice_watch_presets() -> Vec<tools::voice_watch::VoiceWatchPreset> {
     tools::voice_watch::list_presets()
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_voice_watch_status(
     ctx: tauri::State<'_, Arc<AppContext>>,
 ) -> Result<tools::voice_watch::VoiceWatchStatus, String> {
@@ -1974,6 +2105,7 @@ fn get_voice_watch_status(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn voice_watch_set_enabled(
     app: AppHandle,
     ctx: tauri::State<'_, Arc<AppContext>>,
@@ -1983,6 +2115,7 @@ fn voice_watch_set_enabled(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn pick_voice_watch_folder() -> Result<Option<String>, String> {
     Ok(rfd::FileDialog::new()
         .set_title("Select folder to watch")
@@ -1991,6 +2124,7 @@ fn pick_voice_watch_folder() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 fn reveal_voice_source(path: String) -> Result<(), String> {
     let path = std::path::PathBuf::from(path.trim());
     if !path.exists() {
@@ -2028,6 +2162,7 @@ fn reveal_voice_source(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 fn pick_voice_docx_save_path(default_name: String) -> Result<Option<String>, String> {
     Ok(rfd::FileDialog::new()
         .set_file_name(&default_name)
@@ -2037,6 +2172,7 @@ fn pick_voice_docx_save_path(default_name: String) -> Result<Option<String>, Str
 }
 
 #[tauri::command]
+#[specta::specta]
 fn save_voice_result_docx(path: String, text: String) -> Result<(), String> {
     let path = std::path::PathBuf::from(path.trim());
     if path.as_os_str().is_empty() {
@@ -2046,6 +2182,7 @@ fn save_voice_result_docx(path: String, text: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 fn voice_watch_uses_cloud(
     ctx: tauri::State<'_, Arc<AppContext>>,
 ) -> Result<bool, String> {
@@ -2059,6 +2196,7 @@ fn voice_watch_uses_cloud(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_subtitle_stt_capability(
     ctx: tauri::State<'_, Arc<AppContext>>,
 ) -> Result<tools::SubtitleSttCapability, String> {
@@ -2071,7 +2209,36 @@ fn get_subtitle_stt_capability(
     Ok(tools::subtitle_stt_capability(&settings))
 }
 
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+struct LocalSttStreamingCapabilitySnapshot {
+    enabled: bool,
+    variant_supports_streaming: bool,
+    session_active: bool,
+}
+
 #[tauri::command]
+#[specta::specta]
+fn get_local_stt_streaming_capability(
+    ctx: tauri::State<'_, Arc<AppContext>>,
+) -> Result<LocalSttStreamingCapabilitySnapshot, String> {
+    let settings = ctx
+        .controller
+        .lock()
+        .map_err(|_| "application controller lock poisoned".to_string())?
+        .settings()
+        .clone();
+    Ok(LocalSttStreamingCapabilitySnapshot {
+        enabled: settings.streaming_stt_enabled,
+        variant_supports_streaming: crate::settings::variant_supports_native_streaming(
+            settings.local_stt_variant(),
+        ),
+        session_active: ctx.streaming_stt.is_active(),
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
 async fn transcribe_audio_to_srt(
     app: tauri::AppHandle,
     path: String,
@@ -2081,13 +2248,14 @@ async fn transcribe_audio_to_srt(
     tools::transcribe_audio_to_srt(app, Arc::clone(ctx.inner()), path, options).await
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 struct VocalSeparatorCapability {
     available: bool,
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_vocal_separator_capability() -> VocalSeparatorCapability {
     VocalSeparatorCapability {
         available: cfg!(feature = "local-separation"),
@@ -2095,6 +2263,7 @@ fn get_vocal_separator_capability() -> VocalSeparatorCapability {
 }
 
 #[tauri::command]
+#[specta::specta]
 async fn open_vocal_separator_tool_window(app: AppHandle) -> Result<(), String> {
     let handle = app.clone();
     window::await_on_main_thread(&app, move || {
@@ -2105,6 +2274,7 @@ async fn open_vocal_separator_tool_window(app: AppHandle) -> Result<(), String> 
 
 #[cfg(feature = "local-separation")]
 #[tauri::command]
+#[specta::specta]
 async fn separate_vocal_file(
     app: tauri::AppHandle,
     path: String,
@@ -2122,6 +2292,7 @@ async fn separate_vocal_file(
 
 #[cfg(not(feature = "local-separation"))]
 #[tauri::command]
+#[specta::specta]
 async fn separate_vocal_file(
     _app: tauri::AppHandle,
     _path: String,
@@ -2133,6 +2304,7 @@ async fn separate_vocal_file(
 
 #[cfg(feature = "local-separation")]
 #[tauri::command]
+#[specta::specta]
 async fn split_instrumental_further(
     app: tauri::AppHandle,
     path: String,
@@ -2150,6 +2322,7 @@ async fn split_instrumental_further(
 
 #[cfg(not(feature = "local-separation"))]
 #[tauri::command]
+#[specta::specta]
 async fn split_instrumental_further(
     app: tauri::AppHandle,
     path: String,
@@ -2167,9 +2340,10 @@ async fn split_instrumental_further(
 
 #[cfg(feature = "local-separation")]
 #[tauri::command]
+#[specta::specta]
 fn get_separation_models_status(
     ctx: tauri::State<'_, Arc<AppContext>>,
-) -> Result<Vec<separation::model_store::SeparationModelStatus>, String> {
+) -> Result<Vec<separation::SeparationModelStatus>, String> {
     let settings = ctx
         .controller
         .lock()
@@ -2181,11 +2355,13 @@ fn get_separation_models_status(
 
 #[cfg(not(feature = "local-separation"))]
 #[tauri::command]
-fn get_separation_models_status() -> Result<Vec<serde_json::Value>, String> {
+#[specta::specta]
+fn get_separation_models_status() -> Result<Vec<separation::SeparationModelStatus>, String> {
     Err("tools.vocalSeparator.unavailable".to_string())
 }
 
 #[tauri::command]
+#[specta::specta]
 fn pick_vocal_separator_output_dir() -> Result<Option<String>, String> {
     Ok(rfd::FileDialog::new()
         .pick_folder()
@@ -2194,6 +2370,7 @@ fn pick_vocal_separator_output_dir() -> Result<Option<String>, String> {
 
 #[cfg(feature = "local-separation")]
 #[tauri::command]
+#[specta::specta]
 async fn download_separation_model(
     app: AppHandle,
     profile: settings::VocalSeparatorProfile,
@@ -2247,6 +2424,7 @@ async fn download_separation_model(
 
 #[cfg(not(feature = "local-separation"))]
 #[tauri::command]
+#[specta::specta]
 async fn download_separation_model(
     _app: AppHandle,
     _profile: settings::VocalSeparatorProfile,
@@ -2255,6 +2433,7 @@ async fn download_separation_model(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn save_subtitle_file(path: String, content: String, utf8_bom: bool) -> Result<(), String> {
     use std::io::Write;
     let mut file = std::fs::File::create(&path).map_err(|error| error.to_string())?;
@@ -2268,6 +2447,13 @@ fn save_subtitle_file(path: String, content: String, utf8_bom: bool) -> Result<(
 }
 
 #[tauri::command]
+#[specta::specta]
+fn parse_srt_preview(text: String, global_offset_ms: i64) -> Vec<crate::subtitles::SrtPreviewCueDto> {
+    crate::subtitles::srt_preview_cues(&text, global_offset_ms)
+}
+
+#[tauri::command]
+#[specta::specta]
 fn pick_subtitle_save_path(default_name: String) -> Result<Option<String>, String> {
     Ok(rfd::FileDialog::new()
         .set_file_name(&default_name)
@@ -2278,12 +2464,14 @@ fn pick_subtitle_save_path(default_name: String) -> Result<Option<String>, Strin
 }
 
 #[tauri::command]
+#[specta::specta]
 fn copy_text_to_clipboard(text: String) -> Result<(), String> {
     crate::injection::clipboard::ClipboardGuard::set_text(&text)
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_dictionary_path(
     ctx: tauri::State<'_, Arc<AppContext>>,
 ) -> Result<String, String> {
@@ -2299,6 +2487,7 @@ fn get_dictionary_path(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn get_data_storage_dir(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<String, String> {
     let settings = ctx
         .controller
@@ -2312,6 +2501,7 @@ fn get_data_storage_dir(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<String
 }
 
 #[tauri::command]
+#[specta::specta]
 fn pick_data_storage_dir() -> Result<Option<String>, String> {
     Ok(rfd::FileDialog::new()
         .pick_folder()
@@ -2319,6 +2509,7 @@ fn pick_data_storage_dir() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
+#[specta::specta]
 fn open_data_storage_folder(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<(), String> {
     let settings = ctx
         .controller
@@ -2333,6 +2524,7 @@ fn open_data_storage_folder(ctx: tauri::State<'_, Arc<AppContext>>) -> Result<()
 }
 
 #[tauri::command]
+#[specta::specta]
 fn open_transcription_dictionary_folder(
     ctx: tauri::State<'_, Arc<AppContext>>,
 ) -> Result<(), String> {
@@ -2340,11 +2532,13 @@ fn open_transcription_dictionary_folder(
 }
 
 #[tauri::command]
+#[specta::specta]
 fn pick_transcription_dictionary() -> Result<Option<String>, String> {
     pick_data_storage_dir()
 }
 
 #[tauri::command]
+#[specta::specta]
 fn clear_activity_log(app: AppHandle, ctx: tauri::State<'_, Arc<AppContext>>) -> Result<(), String> {
     let ctx = ctx.inner();
     ctx.activity_log.clear();
@@ -2373,8 +2567,173 @@ fn apply_window_locale(app: &AppHandle, locale: settings::UiLocale) {
     }
 }
 
+static BOOTSTRAP_AFTER_READY: AtomicBool = AtomicBool::new(false);
+
+/// Heavy startup (plugins, audio, WebViews) after the event loop is running so the tray icon can paint.
+fn bootstrap_application_after_ready(app: &AppHandle) {
+    if BOOTSTRAP_AFTER_READY.swap(true, Ordering::SeqCst) {
+        return;
+    }
+
+    diagnostics::trace_startup("Ready: bootstrap begin");
+    tracing::info!("application bootstrap (post-Ready) starting");
+
+    let Some(context) = app
+        .try_state::<Arc<AppContext>>()
+        .map(|guard| Arc::clone(guard.inner()))
+    else {
+        tracing::error!("bootstrap skipped: AppContext missing");
+        return;
+    };
+    let settings = context
+        .controller
+        .lock()
+        .ok()
+        .map(|controller| controller.settings().clone())
+        .unwrap_or_default();
+
+    diagnostics::start_stats_loop(app.clone());
+
+    #[cfg(desktop)]
+    {
+        if let Err(error) = app.plugin(tauri_plugin_updater::Builder::new().build()) {
+            warn!("updater plugin init failed: {error}");
+        }
+    }
+
+    #[cfg(all(windows, feature = "local-llm"))]
+    configure_llm_dll_search(app);
+
+    #[cfg(feature = "local-separation")]
+    {
+        veyro_separation::init_runtime();
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        use tauri_plugin_deep_link::DeepLinkExt;
+        if let Err(error) = app.deep_link().register_all() {
+            warn!("deep link registration failed: {error}");
+        }
+    }
+
+    {
+        use tauri_plugin_deep_link::DeepLinkExt;
+        let deep_link_app = app.clone();
+        app.deep_link().on_open_url(move |event| {
+            let urls = event
+                .urls()
+                .iter()
+                .map(|url| url.to_string())
+                .collect::<Vec<_>>();
+            deeplink::handle_skill_import_urls(&deep_link_app, urls);
+        });
+
+        let mut startup_urls: Vec<String> =
+            deeplink::veyro_urls_from_cli_args(std::env::args().skip(1));
+        if let Ok(Some(urls)) = app.deep_link().get_current() {
+            startup_urls.extend(urls.iter().map(|url| url.to_string()));
+        }
+        startup_urls.sort();
+        startup_urls.dedup();
+        if !startup_urls.is_empty() {
+            deeplink::handle_skill_import_urls(app, startup_urls);
+        }
+    }
+
+    if settings.capslock_ptt {
+        if let Err(error) = hotkey::capslock::set_enabled(true) {
+            warn!("caps lock remap failed: {error}");
+        }
+    }
+
+    context.wire_audio_callbacks(app);
+    crate::app::model_idle::start_model_idle_watchdog(app.clone(), Arc::clone(&context));
+    crate::game_input::report_startup_elevation(app);
+    apply_window_locale(app, settings.ui_locale);
+
+    if !crate::llm::model_store::needs_local_llm(&settings) {
+        context.sync_llm_engine(&settings);
+    }
+
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        let _ = text::skill::seed_skills_from_resources(&resource_dir);
+    }
+    text::skill::start_skills_watcher(app.clone());
+    tools::voice_watch::start_voice_watch_runtime(app, Arc::clone(&context));
+
+    {
+        let mcp = context.mcp_voice_console.clone();
+        let bootstrap_handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(error) = mcp.bootstrap(&bootstrap_handle).await {
+                warn!("mcp voice console bootstrap failed: {error}");
+            }
+        });
+    }
+
+    if settings.start_on_boot {
+        let _ = app.autolaunch().enable();
+    }
+
+    let ctx = Arc::clone(&context);
+    let startup_handle = app.clone();
+    let startup_settings = settings.clone();
+    std::thread::spawn(move || {
+        if let Err(error) = apply_audio_action(&ctx, &startup_handle, AudioAction::Enable) {
+            error!("controller startup failed: {error}");
+            ctx.record_activity(
+                Some(&startup_handle),
+                ActivityLevel::Error,
+                "activity.audio.startup_failed",
+                json!({ "error": error.to_string() }),
+            );
+            if let Ok(mut controller) = ctx.controller.lock() {
+                let locale = controller.settings().ui_locale;
+                controller.report_error(&startup_handle, error);
+                notify::notify(
+                    &startup_handle,
+                    &i18n::translate(locale, "app.title", &[]),
+                    &controller
+                        .status()
+                        .last_error
+                        .clone()
+                        .unwrap_or_default(),
+                );
+            }
+        }
+
+        spawn_prewarm_local_models_if_enabled(ctx, Some(startup_handle), startup_settings);
+    });
+
+    tray::menu::refresh_tray_menu(app);
+
+    #[cfg(any(debug_assertions, dev))]
+    {
+        window::show_settings_window(app);
+        let show_after_init = app.clone();
+        tauri::async_runtime::spawn(async move {
+            for delay_ms in [1500_u64, 4000] {
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                let app = show_after_init.clone();
+                let _ = show_after_init.run_on_main_thread(move || {
+                    window::show_settings_window(&app);
+                });
+            }
+        });
+    }
+
+    if settings.recording_indicator {
+        window::prewarm_recording_overlay(app);
+    }
+
+    diagnostics::trace_startup("Ready: bootstrap finished");
+    tracing::info!("application bootstrap (post-Ready) finished");
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    diagnostics::trace_startup("run: entry");
     deeplink::prepare_windows_deeplink_launch();
 
     let (mut settings, settings_loaded) = match load_settings() {
@@ -2390,15 +2749,21 @@ pub fn run() {
     }
 
     diagnostics::init_logging(&settings.log_level);
+    diagnostics::trace_startup("run: logging init done");
+    #[cfg(feature = "local-llm")]
+    crate::llm::engine::configure_llama_env_at_startup(&settings);
     let _ = text::skill::ensure_skills_dir();
     let _ = ensure_dictionary_file();
 
     let injector = create_injector();
     let cancel = CancellationToken::new();
     let http = HttpClient::new().expect("failed to create HTTP client");
+    diagnostics::trace_startup("run: creating transcriber (may load local STT)");
     let transcriber_cancel = cancel.clone();
     let transcriber = create_transcriber(&settings, http.inner().clone(), transcriber_cancel.clone());
+    diagnostics::trace_startup("run: transcriber ready");
     let controller = AppController::new(settings.clone(), injector.clone());
+    diagnostics::trace_startup("run: creating AppContext");
     let context = Arc::new(AppContext::new(
         controller,
         transcriber,
@@ -2407,22 +2772,25 @@ pub fn run() {
         transcriber_cancel,
         &settings,
     ));
+    diagnostics::trace_startup("run: AppContext ready, building Tauri app");
 
-    let mut builder = tauri::Builder::default();
-
-    #[cfg(desktop)]
-    {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+    #[cfg(all(desktop, not(any(debug_assertions, dev))))]
+    let builder = tauri::Builder::default().plugin(tauri_plugin_single_instance::init(
+        |app, argv, _cwd| {
             let urls = deeplink::veyro_urls_from_cli_args(argv);
             if urls.is_empty() {
                 window::show_settings_window(app);
             } else {
                 deeplink::handle_skill_import_urls(app, urls);
             }
-        }));
-    }
+        },
+    ));
+    #[cfg(not(all(desktop, not(any(debug_assertions, dev)))))]
+    let builder = tauri::Builder::default();
 
-    builder
+    let specta_builder = ipc_specta::builder();
+
+    let app = builder
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
@@ -2433,240 +2801,30 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .manage(context.clone())
-        .invoke_handler(tauri::generate_handler![
-            get_status,
-            recover_engine,
-            get_settings,
-            update_settings,
-            get_devices,
-            get_loopback_apps,
-            prewarm_microphone,
-            prewarm_local_models,
-            force_unload_local_models,
-            set_api_key,
-            clear_api_key_command,
-            has_api_key_command,
-            get_diagnostics,
-            ensure_mic_monitor,
-            get_mic_level,
-            get_mic_monitor_snapshot,
-            calibrate_vad_threshold,
-            get_activity_log,
-            clear_activity_log,
-            get_whisper_model_status,
-            list_transcription_languages,
-            list_whisper_models,
-            list_local_stt_models,
-            list_local_stt_families,
-            describe_local_stt_variant,
-            download_local_stt_variant,
-            download_whisper_model,
-            download_local_stt_model,
-            get_whisper_models_dir,
-            pick_whisper_models_dir,
-            get_llm_model_status,
-            list_llm_models,
-            download_llm_model,
-            get_llm_models_dir,
-            pick_llm_models_dir,
-            get_silero_te_model_status,
-            download_silero_te_model,
-            get_silero_vad_model_status,
-            download_silero_vad_model,
-            get_diarization_model_status,
-            download_diarization_model,
-            list_ai_skills,
-            open_ai_skills_folder,
-            import_ai_skill,
-            delete_ai_skill,
-            get_skill_import_flow_snapshot,
-            confirm_deeplink_skill_import,
-            cancel_deeplink_skill_import,
-            skill_import_ui_ready,
-            pick_and_import_ai_skill,
-            get_dictionary_path,
-            get_data_storage_dir,
-            pick_data_storage_dir,
-            open_data_storage_folder,
-            open_transcription_dictionary_folder,
-            pick_transcription_dictionary,
-            get_app_info,
-            get_third_party_licenses,
-            open_about_window,
-            open_tools_window,
-            open_voice_files_tool_window,
-            open_dictation_transcripts_tool_window,
-            list_dictation_transcripts,
-            get_dictation_transcript,
-            remove_dictation_transcript,
-            open_audio_srt_tool_window,
-            open_speech_analysis_tool_window,
-            open_vocal_separator_tool_window,
-            analyze_speech_analysis_file,
-            list_speech_analysis_models,
-            speech_analysis_resolve_plan,
-            speech_analysis_ensure_models,
-            speech_analysis_load_disk_cache,
-            list_speech_analysis_speaker_profiles,
-            create_speech_analysis_speaker_profile,
-            list_speech_analysis_tongue_twisters,
-            pick_speech_analysis_save_path,
-            export_speech_analysis_report,
-            pick_voice_files,
-            transcribe_voice_file,
-            enqueue_voice_file,
-            register_voice_index_paths,
-            get_voice_queue,
-            list_voice_history,
-            clear_voice_history,
-            delete_voice_history_entry,
-            remove_voice_index_entry,
-            retry_voice_history_entry,
-            get_voice_watch_presets,
-            get_voice_watch_status,
-            voice_watch_set_enabled,
-            pick_voice_watch_folder,
-            reveal_voice_source,
-            pick_voice_docx_save_path,
-            save_voice_result_docx,
-            voice_watch_uses_cloud,
-            get_subtitle_stt_capability,
-            get_vocal_separator_capability,
-            separate_vocal_file,
-            split_instrumental_further,
-            get_separation_models_status,
-            download_separation_model,
-            pick_vocal_separator_output_dir,
-            transcribe_audio_to_srt,
-            save_subtitle_file,
-            pick_subtitle_save_path,
-            copy_text_to_clipboard,
-            get_homemaker_local_setup,
-            get_homemaker_hotkey_presets,
-            diagnostics::resource_stats::set_resource_stats_enabled,
-            diagnostics::resource_stats::get_app_stats,
-        ])
+        .invoke_handler(specta_builder.invoke_handler())
         .setup(move |app| {
+            specta_builder.mount_events(app);
             let handle = app.handle().clone();
 
-            diagnostics::start_stats_loop(handle.clone());
-
+            diagnostics::trace_startup("setup: begin");
+            crate::app::streaming_stt::spawn_streaming_event_loop(handle.clone(), context.clone());
             notify::init_platform();
-
-            #[cfg(desktop)]
-            {
-                if let Err(error) = app.handle().plugin(
-                    tauri_plugin_updater::Builder::new().build(),
-                ) {
-                    warn!("updater plugin init failed: {error}");
-                }
-            }
-
-            #[cfg(all(windows, feature = "local-llm"))]
-            configure_llm_dll_search(&handle);
-
-            #[cfg(feature = "local-separation")]
-            {
-                veyro_separation::init_runtime();
-            }
-
-            #[cfg(any(windows, target_os = "linux"))]
-            {
-                use tauri_plugin_deep_link::DeepLinkExt;
-                if let Err(error) = app.deep_link().register_all() {
-                    warn!("deep link registration failed: {error}");
-                }
-            }
-
-            {
-                use tauri_plugin_deep_link::DeepLinkExt;
-                let deep_link_app = handle.clone();
-                app.deep_link().on_open_url(move |event| {
-                    let urls = event
-                        .urls()
-                        .iter()
-                        .map(|url| url.to_string())
-                        .collect::<Vec<_>>();
-                    deeplink::handle_skill_import_urls(&deep_link_app, urls);
-                });
-
-                let mut startup_urls: Vec<String> = deeplink::veyro_urls_from_cli_args(
-                    std::env::args().skip(1),
-                );
-                if let Ok(Some(urls)) = app.deep_link().get_current() {
-                    startup_urls.extend(urls.iter().map(|url| url.to_string()));
-                }
-                startup_urls.sort();
-                startup_urls.dedup();
-                if !startup_urls.is_empty() {
-                    deeplink::handle_skill_import_urls(&handle, startup_urls);
-                }
-            }
-
-            if settings.capslock_ptt {
-                if let Err(error) = hotkey::capslock::set_enabled(true) {
-                    warn!("caps lock remap failed: {error}");
-                }
-            }
-
-            context.wire_audio_callbacks(&handle);
-            crate::app::model_idle::start_model_idle_watchdog(handle.clone(), context.clone());
-            tray::setup_tray(&handle)?;
-            crate::game_input::report_startup_elevation(&handle);
-            apply_window_locale(&handle, settings.ui_locale);
-
-            if !crate::llm::model_store::needs_local_llm(&settings) {
-                context.sync_llm_engine(&settings);
-            }
-
-            if let Ok(resource_dir) = handle.path().resource_dir() {
-                let _ = text::skill::seed_skills_from_resources(&resource_dir);
-            }
-            text::skill::start_skills_watcher(handle.clone());
-            tools::voice_watch::start_voice_watch_runtime(&handle, context.clone());
-
-            if settings.start_on_boot {
-                let _ = app.handle().autolaunch().enable();
-            }
-
-            let ctx = context.clone();
-            let startup_handle = handle.clone();
-            let startup_settings = settings.clone();
-            std::thread::spawn(move || {
-                if let Err(error) = apply_audio_action(&ctx, &startup_handle, AudioAction::Enable) {
-                    error!("controller startup failed: {error}");
-                    ctx.record_activity(
-                        Some(&startup_handle),
-                        ActivityLevel::Error,
-                        "activity.audio.startup_failed",
-                        json!({ "error": error.to_string() }),
+            if let Err(error) = tray::setup_tray(&handle) {
+                error!("tray setup failed: {error}");
+                diagnostics::trace_startup(&format!("setup: tray failed: {error}"));
+                #[cfg(any(debug_assertions, dev))]
+                {
+                    let _ = notify::notify(
+                        &handle,
+                        "Veyro",
+                        &format!("Tray icon failed: {error}. Use the settings window."),
                     );
-                    if let Ok(mut controller) = ctx.controller.lock() {
-                        let locale = controller.settings().ui_locale;
-                        controller.report_error(&startup_handle, error);
-                        notify::notify(
-                            &startup_handle,
-                            &i18n::translate(locale, "app.title", &[]),
-                            &controller
-                                .status()
-                                .last_error
-                                .clone()
-                                .unwrap_or_default(),
-                        );
-                    }
                 }
-
-                spawn_prewarm_local_models_if_enabled(ctx, Some(startup_handle), startup_settings);
-            });
-
-            tray::menu::refresh_tray_menu(&handle);
-
-            if settings.recording_indicator {
-                let overlay_prewarm = handle.clone();
-                let _ = handle.clone().run_on_main_thread(move || {
-                    window::prewarm_recording_overlay(&overlay_prewarm);
-                });
+            } else {
+                tracing::info!("tray setup completed in app setup (before event loop Ready)");
+                diagnostics::trace_startup("setup: tray ok");
             }
+            diagnostics::trace_startup("setup: returning Ok (event loop will start)");
 
             Ok(())
         })
@@ -2678,6 +2836,7 @@ pub fn run() {
                         || window.label() == window::TOOL_AUDIO_SRT_WINDOW_LABEL
                         || window.label() == window::TOOL_VOCAL_SEPARATOR_WINDOW_LABEL
                         || window.label() == window::TOOL_SPEECH_ANALYSIS_WINDOW_LABEL
+                        || window.label() == window::TOOL_MCP_VOICE_CONSOLE_WINDOW_LABEL
                         || window.label() == window::TOOLS_WINDOW_LABEL
                     {
                         // Tool windows are ephemeral — allow the native close button to dismiss them.
@@ -2730,9 +2889,14 @@ pub fn run() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("error while building tauri application")
-        .run(|_app, event| {
+        .expect("error while building tauri application");
+    diagnostics::trace_startup("run: tauri App built, starting event loop");
+    app.run(|app, event| {
             match event {
+                tauri::RunEvent::Ready => {
+                    diagnostics::trace_startup("RunEvent::Ready");
+                    bootstrap_application_after_ready(app);
+                }
                 tauri::RunEvent::ExitRequested { api, code, .. } => {
                     // Keep running in the tray after all WebViews are destroyed; allow Quit/updater restart.
                     if code.is_none() {
@@ -2740,8 +2904,14 @@ pub fn run() {
                     }
                 }
                 tauri::RunEvent::Exit => {
+                    #[cfg(feature = "local-llm")]
+                    crate::llm::engine::restore_llama_vulkan_backend_libraries();
                     game_input::unregister();
                     hotkey::capslock::restore_on_exit();
+                    if let Some(ctx) = app.try_state::<Arc<AppContext>>() {
+                        let manager = ctx.mcp_voice_console.manager.clone();
+                        tauri::async_runtime::block_on(manager.disconnect_all());
+                    }
                 }
                 _ => {}
             }

@@ -5,7 +5,7 @@ use super::WhisperModelKind;
 
 const HF_WHISPER: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum LocalSttFamily {
     #[default]
@@ -31,9 +31,22 @@ pub enum LocalSttFamily {
     CanaryQwen25b,
     #[serde(rename = "granite_speech_3_3_8b", alias = "granite_speech_338b")]
     GraniteSpeech338b,
+    #[serde(rename = "sherpa_streaming_zipformer_en")]
+    SherpaStreamingZipformerEn,
+    #[serde(rename = "sherpa_streaming_zipformer_ru")]
+    SherpaStreamingZipformerRu,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalSttStreamingBackend {
+    #[default]
+    BatchOnly,
+    CrispAsrJsonl,
+    SherpaOnline,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum LocalSttQuant {
     /// Pre-quantization `ggml-{size}.bin` (legacy installs).
@@ -62,6 +75,10 @@ pub enum SherpaOnnxLayout {
     GigaAmTransducerInt8,
     /// NeMo CTC INT8: model.int8.onnx + tokens.txt, feature_dim=64.
     NemoCtcInt8,
+    /// Streaming zipformer EN (epoch-named ONNX files).
+    StreamingZipformerEn2023,
+    /// Streaming zipformer small RU (short ONNX names).
+    StreamingZipformerRu2024,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,10 +105,11 @@ pub struct SttVariantSpec {
     pub sidecar_runtime: Option<SidecarRuntime>,
     pub sidecar_model_url: Option<&'static str>,
     pub sidecar_model_file: Option<&'static str>,
+    pub streaming_backend: LocalSttStreamingBackend,
 }
 
 impl LocalSttFamily {
-    pub fn all() -> [Self; 12] {
+    pub fn all() -> [Self; 14] {
         [
             Self::WhisperBase,
             Self::WhisperSmall,
@@ -105,6 +123,8 @@ impl LocalSttFamily {
             Self::GigaAmV3E2eCtc,
             Self::CanaryQwen25b,
             Self::GraniteSpeech338b,
+            Self::SherpaStreamingZipformerEn,
+            Self::SherpaStreamingZipformerRu,
         ]
     }
 
@@ -155,6 +175,8 @@ impl LocalSttFamily {
             Self::Qwen3Asr17b => "qwen3-asr-1.7b",
             Self::GigaAmV3E2eRnnt => "giga-am-v3-e2e-rnnt",
             Self::GigaAmV3E2eCtc => "giga-am-v3-e2e-ctc",
+            Self::SherpaStreamingZipformerEn => "sherpa-streaming-zipformer-en",
+            Self::SherpaStreamingZipformerRu => "sherpa-streaming-zipformer-ru",
             _ => return None,
         })
     }
@@ -181,6 +203,28 @@ impl LocalSttFamily {
             Self::GigaAmV3E2eCtc => "settings.sttFamilyGigaAmV3E2eCtc",
             Self::CanaryQwen25b => "settings.sttFamilyCanaryQwen25b",
             Self::GraniteSpeech338b => "settings.sttFamilyGraniteSpeech338b",
+            Self::SherpaStreamingZipformerEn => "settings.sttFamilySherpaStreamingZipformerEn",
+            Self::SherpaStreamingZipformerRu => "settings.sttFamilySherpaStreamingZipformerRu",
+        }
+    }
+
+    /// Status / tool plate labels (product names, not short family picker labels).
+    pub fn plate_i18n_key(self) -> &'static str {
+        match self {
+            Self::WhisperBase => "status.modelWhisperBase",
+            Self::WhisperSmall => "status.modelWhisperSmall",
+            Self::WhisperMedium => "status.modelWhisperMedium",
+            Self::WhisperLargeV3Turbo => "status.modelWhisperTurbo",
+            Self::WhisperLargeV3 => "status.modelWhisperLargeV3",
+            Self::ParakeetTdt06bV3 => "settings.sttModelNameParakeetTdt06bV3",
+            Self::Qwen3Asr06b => "settings.sttModelNameQwen3Asr06b",
+            Self::Qwen3Asr17b => "settings.sttModelNameQwen3Asr17b",
+            Self::GigaAmV3E2eRnnt => "settings.sttModelNameGigaAmV3E2eRnnt",
+            Self::GigaAmV3E2eCtc => "settings.sttModelNameGigaAmV3E2eCtc",
+            Self::CanaryQwen25b => "settings.sttModelNameCanaryQwen25b",
+            Self::GraniteSpeech338b => "settings.sttModelNameGraniteSpeech338b",
+            Self::SherpaStreamingZipformerEn => "settings.sttModelNameSherpaStreamingZipformerEn",
+            Self::SherpaStreamingZipformerRu => "settings.sttModelNameSherpaStreamingZipformerRu",
         }
     }
 
@@ -198,6 +242,8 @@ impl LocalSttFamily {
             LocalSttModelKind::GigaAmV3E2eCtc => Self::GigaAmV3E2eCtc,
             LocalSttModelKind::CanaryQwen25b => Self::CanaryQwen25b,
             LocalSttModelKind::GraniteSpeech338b => Self::GraniteSpeech338b,
+            LocalSttModelKind::SherpaStreamingZipformerEn => Self::SherpaStreamingZipformerEn,
+            LocalSttModelKind::SherpaStreamingZipformerRu => Self::SherpaStreamingZipformerRu,
         }
     }
 
@@ -215,6 +261,8 @@ impl LocalSttFamily {
             Self::GigaAmV3E2eCtc => LocalSttModelKind::GigaAmV3E2eCtc,
             Self::CanaryQwen25b => LocalSttModelKind::CanaryQwen25b,
             Self::GraniteSpeech338b => LocalSttModelKind::GraniteSpeech338b,
+            Self::SherpaStreamingZipformerEn => LocalSttModelKind::SherpaStreamingZipformerEn,
+            Self::SherpaStreamingZipformerRu => LocalSttModelKind::SherpaStreamingZipformerRu,
         })
     }
 }
@@ -286,6 +334,8 @@ fn family_api_str(family: LocalSttFamily) -> &'static str {
         LocalSttFamily::GigaAmV3E2eCtc => "giga_am_v3_e2e_ctc",
         LocalSttFamily::CanaryQwen25b => "canary_qwen_2_5b",
         LocalSttFamily::GraniteSpeech338b => "granite_speech_3_3_8b",
+        LocalSttFamily::SherpaStreamingZipformerEn => "sherpa_streaming_zipformer_en",
+        LocalSttFamily::SherpaStreamingZipformerRu => "sherpa_streaming_zipformer_ru",
     }
 }
 
@@ -360,7 +410,24 @@ pub fn quants_for_family(family: LocalSttFamily) -> &'static [LocalSttQuant] {
         | LocalSttFamily::GigaAmV3E2eCtc
         | LocalSttFamily::CanaryQwen25b => &[LocalSttQuant::Int8],
         LocalSttFamily::GraniteSpeech338b => &[LocalSttQuant::Q4_0, LocalSttQuant::Q8_0],
+        LocalSttFamily::SherpaStreamingZipformerEn
+        | LocalSttFamily::SherpaStreamingZipformerRu => &[LocalSttQuant::Int8],
     }
+}
+
+pub fn variant_supports_native_streaming(variant: LocalSttVariant) -> bool {
+    variant_spec(variant).streaming_backend != LocalSttStreamingBackend::BatchOnly
+}
+
+pub fn should_use_streaming_stt(settings: &crate::settings::AppSettings) -> bool {
+    if !settings.streaming_stt_enabled
+        || settings.transcription_provider != "local"
+        || !variant_supports_native_streaming(settings.local_stt_variant())
+    {
+        return false;
+    }
+    let variant = settings.local_stt_variant();
+    crate::transcription::local_stt_model_store::bundle_ready_for_settings(settings, variant)
 }
 
 fn whisper_quant_suffix(family: LocalSttFamily, quant: LocalSttQuant) -> Option<&'static str> {
@@ -526,6 +593,7 @@ fn whisper_spec(variant: LocalSttVariant) -> SttVariantSpec {
         sidecar_runtime: None,
         sidecar_model_url: None,
         sidecar_model_file: None,
+        streaming_backend: LocalSttStreamingBackend::BatchOnly,
     }
 }
 
@@ -602,6 +670,26 @@ fn sherpa_spec(variant: LocalSttVariant) -> SttVariantSpec {
                 Some("https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-ctc-punct-giga-am-v3-russian-2025-12-16.tar.bz2"),
                 Some("sherpa-onnx-nemo-ctc-punct-giga-am-v3-russian-2025-12-16.tar.bz2"),
             ),
+            (LocalSttFamily::SherpaStreamingZipformerEn, LocalSttQuant::Int8) => (
+                120,
+                512,
+                5,
+                3,
+                "settings.sttModelSherpaStreamingEnFeatures",
+                SherpaOnnxLayout::StreamingZipformerEn2023,
+                Some("https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2"),
+                Some("sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2"),
+            ),
+            (LocalSttFamily::SherpaStreamingZipformerRu, LocalSttQuant::Int8) => (
+                80,
+                384,
+                5,
+                3,
+                "settings.sttModelSherpaStreamingRuFeatures",
+                SherpaOnnxLayout::StreamingZipformerRu2024,
+                Some("https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16.tar.bz2"),
+                Some("sherpa-onnx-streaming-zipformer-small-ru-vosk-int8-2025-08-16.tar.bz2"),
+            ),
             _ => (
                 0,
                 0,
@@ -624,6 +712,15 @@ fn sherpa_spec(variant: LocalSttVariant) -> SttVariantSpec {
         variant.quant,
     );
 
+    let streaming_backend = if matches!(
+        variant.family,
+        LocalSttFamily::SherpaStreamingZipformerEn | LocalSttFamily::SherpaStreamingZipformerRu
+    ) {
+        LocalSttStreamingBackend::SherpaOnline
+    } else {
+        LocalSttStreamingBackend::BatchOnly
+    };
+
     SttVariantSpec {
         variant,
         engine: LocalSttEngine::Sherpa,
@@ -641,6 +738,7 @@ fn sherpa_spec(variant: LocalSttVariant) -> SttVariantSpec {
         sidecar_runtime: None,
         sidecar_model_url: None,
         sidecar_model_file: None,
+        streaming_backend,
     }
 }
 
@@ -701,6 +799,12 @@ fn sidecar_spec(variant: LocalSttVariant) -> SttVariantSpec {
     let speed_tier = base_speed;
     let accuracy_tier = base_accuracy;
 
+    let streaming_backend = if variant.family == LocalSttFamily::GraniteSpeech338b && available {
+        LocalSttStreamingBackend::CrispAsrJsonl
+    } else {
+        LocalSttStreamingBackend::BatchOnly
+    };
+
     SttVariantSpec {
         variant,
         engine: LocalSttEngine::Sidecar,
@@ -718,6 +822,7 @@ fn sidecar_spec(variant: LocalSttVariant) -> SttVariantSpec {
         sidecar_runtime: Some(runtime),
         sidecar_model_url: url,
         sidecar_model_file: file,
+        streaming_backend,
     }
 }
 
@@ -782,6 +887,20 @@ mod tests {
     }
 
     #[test]
+    fn granite_and_sherpa_streaming_flags() {
+        let granite =
+            LocalSttVariant::new(LocalSttFamily::GraniteSpeech338b, LocalSttQuant::Q4_0);
+        assert!(variant_supports_native_streaming(granite));
+        let whisper = LocalSttVariant::new(LocalSttFamily::WhisperBase, LocalSttQuant::Legacy);
+        assert!(!variant_supports_native_streaming(whisper));
+        let en_stream = LocalSttVariant::new(
+            LocalSttFamily::SherpaStreamingZipformerEn,
+            LocalSttQuant::Int8,
+        );
+        assert!(variant_supports_native_streaming(en_stream));
+    }
+
+    #[test]
     fn gigaam_rnnt_int8_available() {
         let v = LocalSttVariant::new(LocalSttFamily::GigaAmV3E2eRnnt, LocalSttQuant::Int8);
         let spec = variant_spec(v);
@@ -798,5 +917,13 @@ mod tests {
         assert!(spec.available);
         assert_eq!(spec.engine, LocalSttEngine::Sidecar);
         assert_eq!(spec.sidecar_runtime, Some(SidecarRuntime::GraniteCrispAsr));
+    }
+
+    #[test]
+    fn family_i18n_keys_non_empty() {
+        for family in LocalSttFamily::all() {
+            assert!(!family.name_i18n_key().is_empty());
+            assert!(!family.plate_i18n_key().is_empty());
+        }
     }
 }

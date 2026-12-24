@@ -1029,7 +1029,7 @@ fn catalog_slug_from_veyro_url(url: &Url) -> Option<String> {
     None
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 struct CatalogListItem {
     id: String,
@@ -1037,12 +1037,12 @@ struct CatalogListItem {
     partner_install_path: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 struct CatalogListResponse {
     items: Vec<CatalogListItem>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 struct CatalogDetail {
     title: String,

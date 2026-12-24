@@ -5,6 +5,7 @@ import {
   openVocalSeparatorToolWindowAndWaitReady,
   openVoiceFilesToolWindowAndWaitReady,
   openSpeechAnalysisToolWindowAndWaitReady,
+  openMcpVoiceConsoleToolWindowAndWaitReady,
 } from "../api";
 import { escapeHtml } from "../lib/html";
 import { iconTools } from "./icons";
@@ -15,6 +16,7 @@ function renderToolsCards(
   dictationBuffersOpening: boolean,
   audioSrtOpening: boolean,
   speechAnalysisOpening: boolean,
+  mcpVoiceConsoleOpening: boolean,
   vocalSepOpening: boolean,
   showVocalSep: boolean,
 ): string {
@@ -52,6 +54,23 @@ function renderToolsCards(
           }
           <span class="tools-card-title">${escapeHtml(t("tools.speechAnalysis.title"))}</span>
           <span class="tools-card-desc">${escapeHtml(t("tools.speechAnalysis.description"))}</span>
+        </button>
+      </li>
+      <li>
+        <button
+          type="button"
+          class="tools-card${mcpVoiceConsoleOpening ? " tools-card--loading" : ""}"
+          data-open-mcp-voice-console-tool
+          ${mcpVoiceConsoleOpening ? "disabled" : ""}
+          aria-busy="${mcpVoiceConsoleOpening ? "true" : "false"}"
+        >
+          ${
+            mcpVoiceConsoleOpening
+              ? `<span class="tools-card-loading-badge">${escapeHtml(t("tools.mcpVoiceConsole.windowLoading"))}</span>`
+              : ""
+          }
+          <span class="tools-card-title">${escapeHtml(t("tools.mcpVoiceConsole.title"))}</span>
+          <span class="tools-card-desc">${escapeHtml(t("tools.mcpVoiceConsole.description"))}</span>
         </button>
       </li>
       <li>
@@ -121,6 +140,7 @@ export function renderToolsPanelEmbedded(
   dictationBuffersOpening = false,
   audioSrtOpening = false,
   speechAnalysisOpening = false,
+  mcpVoiceConsoleOpening = false,
   vocalSepOpening = false,
   showVocalSep = false,
 ): string {
@@ -139,7 +159,7 @@ export function renderToolsPanelEmbedded(
         >×</button>
       </header>
       <div class="status-quick-settings-body tools-in-main-body" data-tools-cards-host>
-        ${renderToolsCards(voiceFilesOpening, dictationBuffersOpening, audioSrtOpening, speechAnalysisOpening, vocalSepOpening, showVocalSep)}
+        ${renderToolsCards(voiceFilesOpening, dictationBuffersOpening, audioSrtOpening, speechAnalysisOpening, mcpVoiceConsoleOpening, vocalSepOpening, showVocalSep)}
       </div>
     </div>
   `;
@@ -165,6 +185,7 @@ export function renderToolsList(
   dictationBuffersOpening = false,
   audioSrtOpening = false,
   speechAnalysisOpening = false,
+  mcpVoiceConsoleOpening = false,
   vocalSepOpening = false,
   showVocalSep = false,
 ): string {
@@ -173,6 +194,7 @@ export function renderToolsList(
     dictationBuffersOpening,
     audioSrtOpening,
     speechAnalysisOpening,
+    mcpVoiceConsoleOpening,
     vocalSepOpening,
     showVocalSep,
   );
@@ -186,6 +208,7 @@ function refreshToolsCards(host: HTMLElement): void {
     flags.dictation,
     flags.srt,
     flags.speechAnalysis,
+    flags.mcpVoiceConsole,
     flags.vocalSep,
     showVocalSep,
   );
@@ -194,6 +217,7 @@ function refreshToolsCards(host: HTMLElement): void {
   bindDictationTranscriptsOpen(panel);
   bindAudioSrtOpen(panel);
   bindSpeechAnalysisOpen(panel);
+  bindMcpVoiceConsoleOpen(panel);
   bindVocalSepOpen(panel);
 }
 
@@ -202,6 +226,7 @@ function readOpeningFlags(host: HTMLElement): {
   dictation: boolean;
   srt: boolean;
   speechAnalysis: boolean;
+  mcpVoiceConsole: boolean;
   vocalSep: boolean;
 } {
   return {
@@ -209,6 +234,7 @@ function readOpeningFlags(host: HTMLElement): {
     dictation: host.dataset.dictationTranscriptsOpening === "true",
     srt: host.dataset.audioSrtOpening === "true",
     speechAnalysis: host.dataset.speechAnalysisOpening === "true",
+    mcpVoiceConsole: host.dataset.mcpVoiceConsoleOpening === "true",
     vocalSep: host.dataset.vocalSepOpening === "true",
   };
 }
@@ -292,6 +318,35 @@ function bindSpeechAnalysisOpen(root: ParentNode): void {
     ?.addEventListener("click", () => {
       void openSpeechAnalysisFromCard(root);
     });
+}
+
+function bindMcpVoiceConsoleOpen(root: ParentNode): void {
+  root
+    .querySelector<HTMLButtonElement>("[data-open-mcp-voice-console-tool]")
+    ?.addEventListener("click", () => {
+      void openMcpVoiceConsoleFromCard(root);
+    });
+}
+
+async function openMcpVoiceConsoleFromCard(root: ParentNode): Promise<void> {
+  const panel = toolsPanelFromRoot(root);
+  const host = panel.querySelector<HTMLElement>("[data-tools-cards-host]");
+  if (!host) {
+    return;
+  }
+  if (host.dataset.mcpVoiceConsoleOpening === "true") {
+    return;
+  }
+  host.dataset.mcpVoiceConsoleOpening = "true";
+  refreshToolsCards(host);
+  try {
+    await openMcpVoiceConsoleToolWindowAndWaitReady();
+  } catch (error) {
+    console.error("open mcp voice console tool", error);
+  } finally {
+    host.dataset.mcpVoiceConsoleOpening = "false";
+    refreshToolsCards(host);
+  }
 }
 
 async function openSpeechAnalysisFromCard(root: ParentNode): Promise<void> {
@@ -383,5 +438,6 @@ export function bindToolsList(root: ParentNode): void {
   bindDictationTranscriptsOpen(root);
   bindAudioSrtOpen(root);
   bindSpeechAnalysisOpen(root);
+  bindMcpVoiceConsoleOpen(root);
   bindVocalSepOpen(root);
 }

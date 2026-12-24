@@ -32,7 +32,7 @@ struct LoadedEngine {
 }
 
 #[cfg(feature = "silero-te")]
-#[derive(Deserialize)]
+#[derive(Deserialize, specta::Type)]
 struct TeMeta {
     pad: bool,
     pad_token: String,
@@ -201,7 +201,8 @@ fn enhance_with_loaded(loaded: &mut LoadedEngine, text: &str, lang: &str) -> Res
         enhance_long(loaded, text, lang, LEN_LIMIT)?
     };
 
-    Ok(enhanced.replace('_', " -").trim().to_string())
+    let cleaned = crate::text::normalize::strip_stt_special_tokens(&enhanced.replace('_', " -"));
+    Ok(cleaned)
 }
 
 #[cfg(feature = "silero-te")]

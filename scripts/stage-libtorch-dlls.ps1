@@ -21,6 +21,16 @@ $binariesDir = Join-Path (Join-Path $RepoRoot "src-tauri") "binaries"
 $triple = "x86_64-pc-windows-msvc"
 
 function Get-LibtorchLibDir {
+    if ($env:LIBTORCH) {
+        $fromEnv = Join-Path $env:LIBTORCH "lib"
+        if (Test-Path $fromEnv) {
+            return $fromEnv
+        }
+    }
+    $portable = Join-Path $RepoRoot ".tools\libtorch\libtorch\lib"
+    if (Test-Path $portable) {
+        return $portable
+    }
     if (-not (Test-Path $buildRoot)) {
         return $null
     }
@@ -53,40 +63,61 @@ New-Item -ItemType Directory -Force -Path $binariesDir | Out-Null
 New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
 
 $stagedLibtorchPattern = '^(c10|torch|torch_cpu|torch_global_deps|fbgemm|asmjit|fbjni|uv|libiomp5md|libiompstubs5md|pytorch_jni|mkl)'
-Get-ChildItem $binariesDir -Filter "*-$triple.dll" -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -match $stagedLibtorchPattern } |
-    Remove-Item -Force
-
 $mklDispatchDir = Join-Path $RepoRoot ".tools\mkl-dispatch"
 
 $depsDir = Join-Path $profileDir "deps"
 New-Item -ItemType Directory -Force -Path $depsDir | Out-Null
 
+function Copy-FileIfChanged {
+    param(
+        [Parameter(Mandatory = $true)][IO.FileInfo]$Src,
+        [Parameter(Mandatory = $true)][string]$DestPath
+    )
+    if (Test-Path -LiteralPath $DestPath) {
+        $dst = Get-Item -LiteralPath $DestPath
+        if ($dst.Length -eq $Src.Length -and $dst.LastWriteTimeUtc -eq $Src.LastWriteTimeUtc) {
+            return $false
+        }
+    }
+    Copy-Item -LiteralPath $Src.FullName -Destination $DestPath -Force
+    return $true
+}
+
+$expectedBundleNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
 function Stage-LibtorchDll {
-    param([string]$SrcPath)
-    $name = [IO.Path]::GetFileName($SrcPath)
-    $exeDest = Join-Path $profileDir $name
-    Copy-Item $SrcPath $exeDest -Force
-    Copy-Item $SrcPath (Join-Path $depsDir $name) -Force
+    param([Parameter(Mandatory = $true)][IO.FileInfo]$SrcFile)
+    $name = $SrcFile.Name
     $base = [IO.Path]::GetFileNameWithoutExtension($name)
-    $bundleDest = Join-Path $binariesDir "$base-$triple.dll"
-    Copy-Item $SrcPath $bundleDest -Force
+    $bundleName = "$base-$triple.dll"
+    [void]$expectedBundleNames.Add($bundleName)
+
+    $anyCopied = $false
+    if (Copy-FileIfChanged -Src $SrcFile -DestPath (Join-Path $profileDir $name)) { $anyCopied = $true }
+    if (Copy-FileIfChanged -Src $SrcFile -DestPath (Join-Path $depsDir $name)) { $anyCopied = $true }
+    if (Copy-FileIfChanged -Src $SrcFile -DestPath (Join-Path $binariesDir $bundleName)) { $anyCopied = $true }
+    return $anyCopied
 }
 
 $copied = 0
-foreach ($dll in Get-ChildItem $libDir -Filter "*.dll") {
-    Stage-LibtorchDll $dll.FullName
-    $copied++
+$total = 0
+foreach ($dll in Get-ChildItem $libDir -Filter "*.dll" -File) {
+    $total++
+    if (Stage-LibtorchDll $dll) { $copied++ }
 }
 
 if (Test-Path $mklDispatchDir) {
     foreach ($dll in Get-ChildItem $mklDispatchDir -Filter "mkl*.dll" -File -ErrorAction SilentlyContinue) {
-        Stage-LibtorchDll $dll.FullName
-        $copied++
+        $total++
+        if (Stage-LibtorchDll $dll) { $copied++ }
     }
 }
 
-if ($Required -and $copied -eq 0) {
+Get-ChildItem $binariesDir -Filter "*-$triple.dll" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match $stagedLibtorchPattern -and -not $expectedBundleNames.Contains($_.Name) } |
+    Remove-Item -Force
+
+if ($Required -and $total -eq 0) {
     Write-Error "No libtorch DLLs under $libDir"
 }
 

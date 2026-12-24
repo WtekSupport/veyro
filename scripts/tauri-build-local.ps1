@@ -75,6 +75,7 @@ if ($LASTEXITCODE -ne 0) {
 
 
 & (Join-Path $PSScriptRoot "ensure-cmake.ps1")
+. (Join-Path $PSScriptRoot "ensure-libclang.ps1")
 
 . (Join-Path $PSScriptRoot "ensure-cargo-target.ps1")
 
@@ -93,6 +94,8 @@ if (Test-Path (Join-Path $cmakeBin "cmake.exe")) {
 
 
 . (Join-Path $PSScriptRoot "resolve-local-features.ps1")
+
+. (Join-Path $PSScriptRoot "prune-cargo-target.ps1")
 
 . (Join-Path $PSScriptRoot "invoke-tauri-bundle.ps1")
 
@@ -124,6 +127,10 @@ $featureArgs = Get-CargoFeatureArgs -Features $features
 
 Enable-DiarizationBlasLink -RepoRoot $repoRoot -Features $features -CargoProfile $diarizationProfile
 
+if ($features -match "silero-te") {
+    & (Join-Path $PSScriptRoot "ensure-libtorch.ps1") -RepoRoot $repoRoot
+}
+
 # Frontend must exist before `cargo build`: tauri-build embeds `dist` at compile time.
 Write-Host "Building frontend (required before Rust release compile)..."
 Invoke-VeyroFrontendBuild
@@ -151,6 +158,8 @@ function Invoke-ReleaseBuild {
 
 
 Write-Host "Building Rust release with '$features' (output: $env:CARGO_TARGET_DIR\$releaseOutputName)..."
+
+Invoke-VeyroCargoTargetPrune -RepoRoot $repoRoot
 
 $buildExit = Invoke-ReleaseBuild
 

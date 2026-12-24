@@ -41,14 +41,14 @@ use super::shared::{
 /// `build_subtitle_cues` (+ speaker assign/prefix).
 /// Do **not** route the main path through word-align / energy gate — that regresses pause sync.
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, specta::Type, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum SubtitleSttCapability {
     Supported,
     UnsupportedProvider,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioToSrtOptions {
     #[serde(default = "default_max_line_length")]
@@ -105,7 +105,7 @@ pub struct AudioToSrtOptions {
     pub karaoke_word_highlight: bool,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, specta::Type, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum DiarizationQualityDto {
     #[default]
@@ -113,7 +113,7 @@ pub enum DiarizationQualityDto {
     Accurate,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, specta::Type, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum SpeakerCountModeDto {
     #[default]
@@ -202,14 +202,14 @@ impl Default for AudioToSrtOptions {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioToSrtSpeakerInfo {
     pub id: u32,
     pub label: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioToSrtResult {
     pub file_name: String,

@@ -24,6 +24,7 @@ pub const TOOL_DICTATION_TRANSCRIPTS_WINDOW_LABEL: &str = "tool-dictation-transc
 pub const TOOL_AUDIO_SRT_WINDOW_LABEL: &str = "tool-audio-srt";
 pub const TOOL_VOCAL_SEPARATOR_WINDOW_LABEL: &str = "tool-vocal-separator";
 pub const TOOL_SPEECH_ANALYSIS_WINDOW_LABEL: &str = "tool-speech-analysis";
+pub const TOOL_MCP_VOICE_CONSOLE_WINDOW_LABEL: &str = "tool-mcp-voice-console";
 pub const OVERLAY_WINDOW_LABEL: &str = "overlay";
 
 const WINDOW_WIDTH: f64 = 400.0;
@@ -48,12 +49,25 @@ const TOOL_VOCAL_SEPARATOR_WINDOW_WIDTH: f64 = 460.0;
 const TOOL_VOCAL_SEPARATOR_WINDOW_HEIGHT: f64 = 580.0;
 const TOOL_SPEECH_ANALYSIS_WINDOW_WIDTH: f64 = 920.0;
 const TOOL_SPEECH_ANALYSIS_WINDOW_HEIGHT: f64 = 640.0;
+const TOOL_MCP_VOICE_CONSOLE_WINDOW_WIDTH: f64 = 880.0;
+const TOOL_MCP_VOICE_CONSOLE_WINDOW_HEIGHT: f64 = 560.0;
 const OVERLAY_WINDOW_WIDTH: f64 = 140.0;
 const OVERLAY_WINDOW_HEIGHT: f64 = 40.0;
 const OVERLAY_CORNER_MARGIN: f64 = 16.0;
 /// Matches frontend `--bg-deep` (#0d0d0d).
 const SETTINGS_WINDOW_BG: Color = Color(13, 13, 13, 255);
 const OVERLAY_WINDOW_BG: Color = Color(0, 0, 0, 0);
+fn dev_frontend_session() -> bool {
+    cfg!(any(dev, debug_assertions))
+}
+
+/// Always use `WebviewUrl::App` so Tauri resolves `devUrl` automatically during `tauri dev`
+/// and keeps the webview on the app origin with full IPC access (using `WebviewUrl::External`
+/// treats localhost:1420 as a remote origin and blocks app commands like `get_settings`).
+fn webview_app_url(relative: &str) -> WebviewUrl {
+    let path = relative.trim_start_matches('/');
+    WebviewUrl::App(path.into())
+}
 
 static OVERLAY_PENDING_LISTENING: AtomicBool = AtomicBool::new(false);
 static OVERLAY_PAGE_READY: AtomicBool = AtomicBool::new(false);
@@ -65,7 +79,7 @@ fn present_overlay_recording(window: &WebviewWindow) {
     sync_overlay_listening(window, true);
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, specta::Type)]
 struct OverlayListeningPayload {
     active: bool,
 }
@@ -252,6 +266,18 @@ pub fn configure_speech_analysis_tool_window(window: &WebviewWindow) {
     );
 }
 
+pub fn configure_mcp_voice_console_tool_window(window: &WebviewWindow) {
+    configure_settings_window_chrome(window);
+    let _ = window.set_resizable(true);
+    let _ = window.set_maximizable(false);
+    let _ = window.set_always_on_top(true);
+    enforce_window_size(
+        window,
+        TOOL_MCP_VOICE_CONSOLE_WINDOW_WIDTH,
+        TOOL_MCP_VOICE_CONSOLE_WINDOW_HEIGHT,
+    );
+}
+
 fn enforce_window_size(window: &WebviewWindow, width: f64, height: f64) {
     if window.is_maximized().unwrap_or(false) {
         let _ = window.unmaximize();
@@ -292,7 +318,7 @@ fn ensure_init_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         return Ok(window);
     }
 
-    WebviewWindowBuilder::new(app, INIT_WINDOW_LABEL, WebviewUrl::App("init.html".into()))
+    WebviewWindowBuilder::new(app, INIT_WINDOW_LABEL, webview_app_url("init.html"))
         .title("Veyro")
         .inner_size(INIT_WINDOW_WIDTH, INIT_WINDOW_HEIGHT)
         .resizable(false)
@@ -325,6 +351,8 @@ pub fn show_init_window(app: &AppHandle) {
     ));
     let _ = window.unminimize();
     let _ = window.show();
+    #[cfg(any(debug_assertions, dev))]
+    let _ = window.set_skip_taskbar(false);
     let _ = window.set_focus();
 }
 
@@ -362,7 +390,7 @@ fn ensure_skill_import_window(app: &AppHandle) -> Result<WebviewWindow, String> 
     let window = WebviewWindowBuilder::new(
         app,
         SKILL_IMPORT_WINDOW_LABEL,
-        WebviewUrl::App("skill-import.html".into()),
+        webview_app_url("skill-import.html"),
     )
     .title("Veyro")
     .inner_size(SKILL_IMPORT_WINDOW_WIDTH, SKILL_IMPORT_WINDOW_HEIGHT)
@@ -421,23 +449,30 @@ fn ensure_settings_window(app: &AppHandle) -> Result<WebviewWindow, String> {
         UiMode::Homemaker => WINDOW_HEIGHT_HOMEMAKER,
     };
 
+    let dev_ui = dev_frontend_session();
     let window = WebviewWindowBuilder::new(
         app,
         SETTINGS_WINDOW_LABEL,
-        WebviewUrl::App("index.html".into()),
+        webview_app_url("index.html"),
     )
     .title("Veyro")
     .inner_size(WINDOW_WIDTH, height)
     .resizable(false)
     .maximizable(false)
     .center()
-    .visible(false)
-    .skip_taskbar(true)
-    .always_on_top(true)
+    .visible(dev_ui)
+    .skip_taskbar(!dev_ui)
+    .always_on_top(!dev_ui)
     .decorations(true)
     .background_color(SETTINGS_WINDOW_BG)
     .build()
-    .map_err(|error| format!("failed to create settings window: {error}"))?;
+    .map_err(|error| {
+        let message = format!("failed to create settings window: {error}");
+        if dev_frontend_session() {
+            tracing::error!("{message}");
+        }
+        message
+    })?;
 
     configure_window_for_ui_mode(&window, ui_mode);
     Ok(window)
@@ -559,7 +594,10 @@ pub fn show_settings_window(app: &AppHandle) {
     hide_init_window(app);
 
     let Ok(window) = ensure_settings_window(app) else {
-        debug!("settings window could not be created");
+        #[cfg(any(debug_assertions, dev))]
+        tracing::warn!("settings window could not be created");
+        #[cfg(not(any(debug_assertions, dev)))]
+        tracing::debug!("settings window could not be created");
         return;
     };
 
@@ -574,7 +612,9 @@ pub fn show_settings_window(app: &AppHandle) {
     #[cfg(windows)]
     activate_window(&window);
 
-    let _ = window.set_always_on_top(true);
+    if !dev_frontend_session() {
+        let _ = window.set_always_on_top(true);
+    }
     let _ = window.set_focus();
 }
 
@@ -586,7 +626,7 @@ fn ensure_about_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     let mut builder = WebviewWindowBuilder::new(
         app,
         ABOUT_WINDOW_LABEL,
-        WebviewUrl::App("about.html".into()),
+        webview_app_url("about.html"),
     )
     .title("About Veyro")
     .inner_size(ABOUT_WINDOW_WIDTH, ABOUT_WINDOW_HEIGHT)
@@ -633,7 +673,7 @@ fn ensure_tools_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     let window = WebviewWindowBuilder::new(
         app,
         TOOLS_WINDOW_LABEL,
-        WebviewUrl::App("tools.html".into()),
+        webview_app_url("tools.html"),
     )
     .title("Veyro")
     .inner_size(TOOLS_WINDOW_WIDTH, TOOLS_WINDOW_HEIGHT)
@@ -657,7 +697,7 @@ fn ensure_voice_files_tool_window(app: &AppHandle) -> Result<(WebviewWindow, boo
     let builder = WebviewWindowBuilder::new(
         app,
         TOOL_VOICE_FILES_WINDOW_LABEL,
-        WebviewUrl::App("tool-voice-files.html".into()),
+        webview_app_url("tool-voice-files.html"),
     )
     .title("Veyro")
     .inner_size(TOOL_VOICE_FILES_WINDOW_WIDTH, TOOL_VOICE_FILES_WINDOW_HEIGHT)
@@ -739,7 +779,7 @@ fn ensure_dictation_transcripts_tool_window(app: &AppHandle) -> Result<(WebviewW
     let builder = WebviewWindowBuilder::new(
         app,
         TOOL_DICTATION_TRANSCRIPTS_WINDOW_LABEL,
-        WebviewUrl::App("tool-dictation-transcripts.html".into()),
+        webview_app_url("tool-dictation-transcripts.html"),
     )
     .title("Veyro")
     .inner_size(
@@ -799,7 +839,7 @@ fn ensure_audio_srt_tool_window(app: &AppHandle) -> Result<(WebviewWindow, bool)
     let builder = WebviewWindowBuilder::new(
         app,
         TOOL_AUDIO_SRT_WINDOW_LABEL,
-        WebviewUrl::App("tool-audio-srt.html".into()),
+        webview_app_url("tool-audio-srt.html"),
     )
     .title("Veyro")
     .inner_size(TOOL_AUDIO_SRT_WINDOW_WIDTH, TOOL_AUDIO_SRT_WINDOW_HEIGHT)
@@ -859,7 +899,7 @@ fn ensure_vocal_separator_tool_window(app: &AppHandle) -> Result<(WebviewWindow,
     let builder = WebviewWindowBuilder::new(
         app,
         TOOL_VOCAL_SEPARATOR_WINDOW_LABEL,
-        WebviewUrl::App("tool-vocal-separator.html".into()),
+        webview_app_url("tool-vocal-separator.html"),
     )
     .title("Veyro")
     .inner_size(
@@ -922,7 +962,7 @@ fn ensure_speech_analysis_tool_window(app: &AppHandle) -> Result<(WebviewWindow,
     let builder = WebviewWindowBuilder::new(
         app,
         TOOL_SPEECH_ANALYSIS_WINDOW_LABEL,
-        WebviewUrl::App("tool-speech-analysis.html".into()),
+        webview_app_url("tool-speech-analysis.html"),
     )
     .title("Veyro")
     .inner_size(
@@ -971,6 +1011,65 @@ pub fn show_speech_analysis_tool_window(app: &AppHandle) -> Result<(), String> {
 
     if !created {
         crate::app::events::emit_speech_analysis_window_ready(app);
+    }
+
+    Ok(())
+}
+
+fn ensure_mcp_voice_console_tool_window(app: &AppHandle) -> Result<(WebviewWindow, bool), String> {
+    if let Some(window) = app.get_webview_window(TOOL_MCP_VOICE_CONSOLE_WINDOW_LABEL) {
+        return Ok((window, false));
+    }
+
+    let builder = WebviewWindowBuilder::new(
+        app,
+        TOOL_MCP_VOICE_CONSOLE_WINDOW_LABEL,
+        webview_app_url("tool-mcp-voice-console.html"),
+    )
+    .title("Veyro")
+    .inner_size(
+        TOOL_MCP_VOICE_CONSOLE_WINDOW_WIDTH,
+        TOOL_MCP_VOICE_CONSOLE_WINDOW_HEIGHT,
+    )
+    .decorations(true)
+    .resizable(true)
+    .maximizable(false)
+    .closable(true)
+    .always_on_top(true)
+    .center()
+    .visible(false)
+    .background_color(SETTINGS_WINDOW_BG);
+
+    let window = builder
+        .build()
+        .map_err(|error| format!("failed to create mcp voice console tool window: {error}"))?;
+
+    configure_mcp_voice_console_tool_window(&window);
+    Ok((window, true))
+}
+
+pub fn show_mcp_voice_console_tool_window(app: &AppHandle) -> Result<(), String> {
+    let (window, created) = ensure_mcp_voice_console_tool_window(app).inspect_err(|error| {
+        warn!("mcp voice console tool window creation failed: {error}");
+    })?;
+
+    let _ = window.set_title(&crate::i18n::translate(
+        settings_ui_locale(app),
+        "tools.mcpVoiceConsole.windowTitle",
+        &[],
+    ));
+    configure_mcp_voice_console_tool_window(&window);
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_skip_taskbar(false);
+
+    #[cfg(windows)]
+    activate_window(&window);
+
+    let _ = window.set_focus();
+
+    if !created {
+        crate::app::events::emit_mcp_voice_console_window_ready(app);
     }
 
     Ok(())
@@ -1038,7 +1137,7 @@ fn ensure_overlay_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     let window = WebviewWindowBuilder::new(
         app,
         OVERLAY_WINDOW_LABEL,
-        WebviewUrl::App("overlay.html".into()),
+        webview_app_url("overlay.html"),
     )
     .title("")
     .inner_size(OVERLAY_WINDOW_WIDTH, OVERLAY_WINDOW_HEIGHT)

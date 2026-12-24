@@ -9,7 +9,8 @@ import {
 } from "../api";
 import type { InjectionMode } from "../api";
 import type { SettingsFormValues } from "./settings";
-import { llmModelPlateName, localSttFamilyPlateName } from "./model-labels";
+import { llmModelPlateLabel, localSttFamilyPlateLabel } from "../lib/model-plate-label";
+import type { LlmModelInfo, LocalSttFamilyInfo } from "../api";
 import { renderStatusEventsTrigger } from "./status-events";
 import { lucideIcon } from "./lucide-icon";
 import { Activity, Cpu, MemoryStick, PackageMinus } from "lucide";
@@ -36,6 +37,8 @@ type StatusPlate = {
 export function renderStatusDashboard(
   values: SettingsFormValues,
   diagnostics: DiagnosticsSnapshot | null,
+  localSttFamilies: LocalSttFamilyInfo[] = [],
+  llmModels: LlmModelInfo[] = [],
 ): string {
   const pushToTalk = values.push_to_talk;
   const vadEngine = diagnostics?.vad_engine ?? values.vad_engine;
@@ -46,7 +49,7 @@ export function renderStatusDashboard(
   return `
     <div class="status-dashboard" data-status-dashboard>
       <div class="status-feature-plates" role="list" aria-label="${escapeHtml(t("status.featuresAria"))}">
-        ${renderFeaturePlates(values, diagnostics, vadEngine)}
+        ${renderFeaturePlates(values, diagnostics, vadEngine, localSttFamilies, llmModels)}
       </div>
 
       <div class="status-metrics-row">
@@ -99,6 +102,8 @@ function renderFeaturePlates(
   values: SettingsFormValues,
   diagnostics: DiagnosticsSnapshot | null,
   vadEngine: string,
+  localSttFamilies: LocalSttFamilyInfo[],
+  llmModels: LlmModelInfo[],
 ): string {
   const plates: StatusPlate[] = [];
 
@@ -134,7 +139,7 @@ function renderFeaturePlates(
   plates.push({
     label: t("status.plateStt"),
     value: sttLocal
-      ? localSttFamilyPlateName(values.local_stt_family)
+      ? localSttFamilyPlateLabel(localSttFamilies, values.local_stt_family)
       : t("status.plateCloudStt"),
     active: sttLoaded,
     title: sttTitle,
@@ -146,7 +151,9 @@ function renderFeaturePlates(
     : Boolean(values.has_api_key);
   plates.push({
     label: t("status.plateLlm"),
-    value: rewriteLocal ? llmModelPlateName(values.local_llm_model) : t("status.plateCloudLlm"),
+    value: rewriteLocal
+      ? llmModelPlateLabel(llmModels, values.local_llm_model)
+      : t("status.plateCloudLlm"),
     active: llmLoaded,
   });
 

@@ -12,6 +12,31 @@ Format: entries under `## [semver]` with date (UTC) when a release is published.
 
 ## Unreleased
 
+## [1.11.2] — 2026-12-24
+
+### Added
+
+- **Cloud text rewrite:** Selectable OpenAI model for post-processing (`gpt-5.4-nano`, `gpt-5.4-mini`, `gpt-5.4`, `gpt-5-nano`, `gpt-5-mini`, `gpt-5`, `gpt-4.1-nano`, `gpt-4.1-mini`, `gpt-4.1`, `gpt-4o-mini`, `gpt-4o`, `o4-mini`). Automatically omits `temperature` and `top_p` for `gpt-5*` / `o1*` / `o3*` / `o4*` models.
+- **MCP Voice Console:** Explicit run lifecycle statuses (**Starting agent…**, **Agent working…**, **Stopping…**) with disabled double-stop button and `Escape` abort support.
+- **LLM safety UX:** Prominent warning banner when selecting large or CPU-only local models (e.g., `gpt-oss 20B`, `qwen3.6 35B A3B`, `gemma 4 12B`) in both Settings and MCP Voice Console.
+- **Build tooling (Windows):** `scripts/ensure-libclang.ps1` downloads portable `libclang.dll` into `.tools/llvm/bin`; native `cmake.exe` shim replaces bypassed `cmake.bat` to prevent parallel `vulkan-shaders-gen` MSBuild races.
+
+### Changed
+
+- **Settings UI (Voice & Transform):** Progressive disclosure — Transform tab now asks for processing mode first and hides post-processing provider, model picker, GPU/MoE, and OpenAI key sections in `Original` / `Basic` modes; Voice tab collapses audio preprocessing/VAD threshold and recognition prompt under `<details>`.
+- **MCP Voice Console:** Incremental DOM updates for streaming text/reasoning tokens instead of full `root.innerHTML` re-renders.
+- **Performance & reliability:** Non-blocking local LLM load via `tools::heavy_job::run_stage`; reduced local LLM load timeout from 15 min to 3 min; abort flag checked inside `llama.cpp` generation loop; merged nested `last_whisper_context` mutexes into one lock; incremental LibTorch/MKL DLL staging; Vite watcher ignores `.tools/`, `crates/`, `docs/`, `todo/`.
+- **Offline STT chunking:** Energy-minimum/pause-aware chunk split point inside the last 4 seconds before encoder limit to reduce mid-word cuts.
+
+### Fixed
+
+- **Basic text cleanup:** Strips leaked BERT/WordPiece tokens (`[UNK]`, `[CLS]`, `[SEP]`, `[PAD]`, `[MASK]`, `##.`, `##word`), leading `...`, `. ...`, stray `..`, non-preposition single-letter and suffix-echo stutters, missing space before `«`, and lowercase letters right after a sentence period.
+- **Dev IPC:** Restored `WebviewUrl::App` in `window/mod.rs` to fix `get_settings not allowed. Plugin not found` when Vite is running.
+- **Local LLM / Vulkan:** Startup env config no longer disables Vulkan globally when `gpt-oss` `.gguf` exists on disk; `restore_vulkan_backend_libraries()` unconditionally restores orphaned `ggml-vulkan*.veyro-disabled` files using `strip_suffix`.
+- **Heavy job guard:** Replaced racy `swap` + `store(false)` with `compare_exchange` and RAII `StageGuard` so panics/nested calls never corrupt `STAGE_ACTIVE`.
+- **Transform tab CSS:** Added `[hidden]` override rules for `[data-ai-rewrite-section]`, `[data-openai-rewrite-model-panel]`, and `[data-noise-reduction-field]` so `.advanced-grid` does not keep them visible.
+- **Rust CI (`--no-default-features`, `-D warnings`):** Fixed cfg-gating (`engine.rs`, `factory.rs`, `process_env.rs`), unreachable match arm, `#[non_exhaustive]` `rmcp::model::Tool` test helper, and test warnings.
+
 ## [1.10.37] — 2026-10-06
 
 ### Fixed

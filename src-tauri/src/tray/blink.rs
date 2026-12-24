@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -12,20 +12,18 @@ use super::state::TrayState;
 
 const BLINK_INTERVAL_MS: u64 = 450;
 
-static PURPLE_BLINK_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PURPLE_BLINK_REFS: AtomicUsize = AtomicUsize::new(0);
 
 pub fn start_purple_blink(app: &AppHandle) {
-    if PURPLE_BLINK_ACTIVE
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
+    let prev = PURPLE_BLINK_REFS.fetch_add(1, Ordering::SeqCst);
+    if prev > 0 {
         return;
     }
 
     let app = app.clone();
     thread::spawn(move || {
         let mut bright = true;
-        while PURPLE_BLINK_ACTIVE.load(Ordering::SeqCst) {
+        while PURPLE_BLINK_REFS.load(Ordering::SeqCst) > 0 {
             let icon = app
                 .try_state::<TrayState>()
                 .map(|state| {
@@ -63,12 +61,33 @@ pub fn start_purple_blink(app: &AppHandle) {
 }
 
 pub fn stop_purple_blink(app: &AppHandle) {
-    if PURPLE_BLINK_ACTIVE.swap(false, Ordering::SeqCst) {
-        thread::sleep(Duration::from_millis(BLINK_INTERVAL_MS + 20));
-        menu::refresh_tray_menu(app);
+    loop {
+        let current = PURPLE_BLINK_REFS.load(Ordering::SeqCst);
+        if current == 0 {
+            return;
+        }
+        if PURPLE_BLINK_REFS
+            .compare_exchange(current, current - 1, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            if current == 1 {
+                thread::sleep(Duration::from_millis(BLINK_INTERVAL_MS + 20));
+                menu::refresh_tray_menu(app);
+            }
+            return;
+        }
     }
 }
 
 pub fn is_purple_blink_active() -> bool {
-    PURPLE_BLINK_ACTIVE.load(Ordering::SeqCst)
+    PURPLE_BLINK_REFS.load(Ordering::SeqCst) > 0
+}
+
+/// Stops purple tray blink when dropped (pairs with [`start_purple_blink`]).
+pub struct PurpleBlinkGuard<'a>(pub &'a AppHandle);
+
+impl Drop for PurpleBlinkGuard<'_> {
+    fn drop(&mut self) {
+        stop_purple_blink(self.0);
+    }
 }

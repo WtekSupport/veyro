@@ -84,6 +84,17 @@ pub const VERSION_BUILD: u32 = {build};
     }
 
     #[cfg(windows)]
+    {
+        let export_manifest = manifest_dir.join("windows/export-asinvoker.manifest.xml");
+        println!("cargo:rustc-link-arg-bin-export-bindings=/MANIFEST:NO");
+        println!(
+            "cargo:rustc-link-arg-bin-export-bindings=/MANIFESTINPUT:{}",
+            export_manifest.display()
+        );
+        println!("cargo:rerun-if-changed={}", export_manifest.display());
+    }
+
+    #[cfg(windows)]
     let windows = tauri_build::WindowsAttributes::new()
         .app_manifest(include_str!("windows/manifest.xml"));
 

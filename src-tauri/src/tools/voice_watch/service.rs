@@ -9,7 +9,7 @@ use crate::app::context::AppContext;
 use crate::settings::{save_settings, TextRewriteProvider, SettingsPatch, VoiceWatchSettings};
 use crate::tools::voice_watch::watcher::VoiceWatcherHandle;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct VoiceWatchStatus {
     pub enabled: bool,

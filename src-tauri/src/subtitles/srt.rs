@@ -192,6 +192,170 @@ pub fn format_srt_timestamp(ms: i64) -> String {
     format!("{hours:02}:{minutes:02}:{seconds:02},{millis:03}")
 }
 
+fn timestamp_components_to_ms(h: u64, m: u64, s: u64, ms: u64) -> u64 {
+    h * 3_600_000 + m * 60_000 + s * 1_000 + ms
+}
+
+/// Parse SRT subtitle text for preview/editing (not the audio→SRT pipeline).
+pub fn parse_srt(text: &str, global_offset_ms: i64) -> Vec<SubtitleCue> {
+    let normalized = text.replace('\u{feff}', "").replace("\r\n", "\n");
+    let normalized = normalized.trim();
+    if normalized.is_empty() {
+        return Vec::new();
+    }
+
+    let mut cues = Vec::new();
+
+    for block in split_srt_blocks(&normalized) {
+        let block = block.trim();
+        if block.is_empty() {
+            continue;
+        }
+
+        let lines: Vec<String> = block
+            .lines()
+            .map(|line| line.trim_end().to_string())
+            .collect();
+        if lines.len() < 2 {
+            continue;
+        }
+
+        let mut line_index = 0usize;
+        if lines[0].chars().all(|c| c.is_ascii_digit()) && !lines[0].is_empty() {
+            line_index = 1;
+        }
+        if line_index >= lines.len() {
+            continue;
+        }
+
+        let timing_line = &lines[line_index];
+        let Some((start_ms, end_ms)) = parse_srt_timing_line(timing_line, global_offset_ms) else {
+            continue;
+        };
+
+        let text_lines: Vec<String> = lines[(line_index + 1)..]
+            .iter()
+            .filter(|line| !line.is_empty())
+            .cloned()
+            .collect();
+        if text_lines.is_empty() {
+            continue;
+        }
+
+        cues.push(SubtitleCue {
+            start_ms,
+            end_ms: end_ms.max(start_ms),
+            lines: text_lines,
+            speaker_id: None,
+            words: Vec::new(),
+        });
+    }
+
+    cues
+}
+
+fn split_srt_blocks(text: &str) -> Vec<&str> {
+    let mut blocks = Vec::new();
+    let bytes = text.as_bytes();
+    let mut block_start = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'\n' {
+            let mut separator_end = index + 1;
+            while separator_end < bytes.len() && (bytes[separator_end] == b' ' || bytes[separator_end] == b'\t')
+            {
+                separator_end += 1;
+            }
+            if separator_end < bytes.len() && bytes[separator_end] == b'\n' {
+                let block = text[block_start..index].trim();
+                if !block.is_empty() {
+                    blocks.push(block);
+                }
+                separator_end += 1;
+                while separator_end < bytes.len()
+                    && (bytes[separator_end] == b' ' || bytes[separator_end] == b'\t' || bytes[separator_end] == b'\n')
+                {
+                    separator_end += 1;
+                }
+                block_start = separator_end;
+                index = separator_end;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    let block = text[block_start..].trim();
+    if !block.is_empty() {
+        blocks.push(block);
+    }
+    blocks
+}
+
+fn parse_srt_timing_line(line: &str, global_offset_ms: i64) -> Option<(u64, u64)> {
+    let line = line.trim();
+    let mut parts = line.split("-->").map(str::trim);
+    let start_part = parts.next()?;
+    let end_part = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let start_ms = apply_srt_offset(parse_srt_clock(start_part)?, global_offset_ms);
+    let end_ms = apply_srt_offset(parse_srt_clock(end_part)?, global_offset_ms);
+    Some((start_ms, end_ms.max(start_ms)))
+}
+
+fn apply_srt_offset(base_ms: u64, global_offset_ms: i64) -> u64 {
+    let shifted = base_ms as i64 + global_offset_ms;
+    shifted.max(0) as u64
+}
+
+fn parse_srt_clock(clock: &str) -> Option<u64> {
+    let clock = clock.trim();
+    let (hms, millis) = if let Some(idx) = clock.rfind(',') {
+        (clock[..idx].trim(), clock[idx + 1..].trim().parse::<u64>().ok()?)
+    } else if let Some(idx) = clock.rfind('.') {
+        (clock[..idx].trim(), clock[idx + 1..].trim().parse::<u64>().ok()?)
+    } else {
+        return None;
+    };
+
+    let mut segments = hms.split(':');
+    let hours = segments.next()?.parse::<u64>().ok()?;
+    let minutes = segments.next()?.parse::<u64>().ok()?;
+    let seconds = segments.next()?.parse::<u64>().ok()?;
+    if segments.next().is_some() {
+        return None;
+    }
+
+    Some(timestamp_components_to_ms(hours, minutes, seconds, millis))
+}
+
+#[derive(Debug, Clone, serde::Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SrtPreviewCueDto {
+    pub index: u32,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub start_srt: String,
+    pub end_srt: String,
+    pub lines: Vec<String>,
+}
+
+pub fn srt_preview_cues(text: &str, global_offset_ms: i64) -> Vec<SrtPreviewCueDto> {
+    parse_srt(text, global_offset_ms)
+        .into_iter()
+        .enumerate()
+        .map(|(index, cue)| SrtPreviewCueDto {
+            index: (index + 1) as u32,
+            start_ms: cue.start_ms,
+            end_ms: cue.end_ms,
+            start_srt: format_srt_timestamp(cue.start_ms as i64),
+            end_srt: format_srt_timestamp(cue.end_ms as i64),
+            lines: cue.lines,
+        })
+        .collect()
+}
+
 /// WebVTT timestamp uses `.` as the fractional separator.
 pub fn format_vtt_timestamp(ms: i64) -> String {
     let ms = ms.max(0) as u64;
@@ -1035,6 +1199,40 @@ mod tests {
         assert_eq!(format_srt_timestamp(0), "00:00:00,000");
         assert_eq!(format_srt_timestamp(2_340), "00:00:02,340");
         assert_eq!(format_srt_timestamp(3_661_001), "01:01:01,001");
+    }
+
+    #[test]
+    fn parse_srt_basic_block() {
+        let text = "1\n00:00:01,000 --> 00:00:02,500\nHello world\n";
+        let cues = parse_srt(text, 0);
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].start_ms, 1_000);
+        assert_eq!(cues[0].end_ms, 2_500);
+        assert_eq!(cues[0].lines, vec!["Hello world".to_string()]);
+    }
+
+    #[test]
+    fn parse_srt_dot_millis_and_no_index() {
+        let text = "00:00:00.500 --> 00:00:01.000\nLine one\nLine two\n";
+        let cues = parse_srt(text, 0);
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].start_ms, 500);
+        assert_eq!(cues[0].end_ms, 1_000);
+        assert_eq!(
+            cues[0].lines,
+            vec!["Line one".to_string(), "Line two".to_string()]
+        );
+    }
+
+    #[test]
+    fn parse_srt_round_trip_render() {
+        let cues = vec![SubtitleCue::new(1_000, 2_500, vec!["Hello".to_string()])];
+        let rendered = render_srt(&cues, SubtitleLineEnding::Lf, 0, false);
+        let parsed = parse_srt(&rendered, 0);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].start_ms, 1_000);
+        assert_eq!(parsed[0].end_ms, 2_500);
+        assert_eq!(parsed[0].lines, vec!["Hello".to_string()]);
     }
 
     #[test]

@@ -5,14 +5,16 @@ use std::sync::{
 
 use tauri::{AppHandle, Manager};
 use tokio_util::sync::CancellationToken;
+use tracing::warn;
 
 use serde_json::Value;
 use crate::app::activity_log::{ActivityLevel, ActivityLog};
 use crate::app::controller::{AppController, SharedController};
 use crate::app::dictation_session::DictationSession;
 use crate::app::ptt_postprocess::PttPostprocessSession;
+use crate::app::streaming_stt::StreamingDictationService;
 use crate::app::state::AppState;
-use crate::app::events::emit_activity_log;
+use crate::app::events::{emit_activity_log, emit_listening_stopped};
 use crate::app::runtime::PipelineRuntime;
 use crate::audio::monitor::MicMonitor;
 use crate::audio::pipeline::AudioPipeline;
@@ -46,6 +48,8 @@ pub struct AppContext {
     pub dictation_session: Arc<DictationSession>,
     pub focus_defer_buffer: FocusDeferBuffer,
     pub speech_analysis_models: Arc<SpeechAnalysisModelSession>,
+    pub mcp_voice_console: Arc<crate::tools::mcp_voice_console::McpVoiceConsoleState>,
+    pub streaming_stt: StreamingDictationService,
 }
 
 impl AppContext {
@@ -96,7 +100,125 @@ impl AppContext {
             dictation_session,
             focus_defer_buffer: FocusDeferBuffer::new(),
             speech_analysis_models: Arc::new(SpeechAnalysisModelSession::default()),
+            mcp_voice_console: Arc::new({
+                crate::diagnostics::trace_startup("AppContext: init mcp_voice_console");
+                crate::tools::mcp_voice_console::McpVoiceConsoleState::new()
+                    .expect("failed to init mcp voice console")
+            }),
+            streaming_stt: StreamingDictationService::new(),
         }
+    }
+
+    pub fn sync_streaming_audio_tap(&self) {
+        let sink = self.streaming_stt.pcm_sink();
+        if let Ok(audio) = self.audio.lock() {
+            audio.set_streaming_pcm_sink(sink);
+        }
+    }
+
+    pub fn recover_listening_if_continuous(&self, app: &AppHandle) {
+        let Ok(mut controller) = self.controller.try_lock() else {
+            return;
+        };
+        let _ = controller.recover_stale_listening(app);
+    }
+
+    /// Unstick capture UI / toggle latch / streaming worker so the hotkey can open a new take.
+    pub fn recover_stale_capture_gate(&self, app: &AppHandle) {
+        let toggle = crate::game_input::toggle_capture_state();
+        let (ptt_flag_active, pipeline_busy, app_state) = self
+            .controller
+            .try_lock()
+            .map(|c| {
+                (
+                    c.is_push_to_talk_active(),
+                    c.is_ptt_pipeline_busy(),
+                    c.status().state,
+                )
+            })
+            .unwrap_or((false, false, AppState::Ready));
+
+        let stream_live = self.audio.lock().ok().is_some_and(|audio| {
+            audio.is_input_stream_active() || audio.is_capturing()
+        });
+
+        let orphan_toggle = matches!(
+            toggle,
+            crate::game_input::ToggleCapture::Starting
+                | crate::game_input::ToggleCapture::Active
+                | crate::game_input::ToggleCapture::Stopping
+        ) && !ptt_flag_active
+            && !pipeline_busy;
+        let dead_take = toggle == crate::game_input::ToggleCapture::Active
+            && ptt_flag_active
+            && !stream_live
+            && !pipeline_busy;
+
+        let pending_segments = self.runtime.pending_count();
+        let stuck_stopping = toggle == crate::game_input::ToggleCapture::Stopping
+            && !ptt_flag_active
+            && pending_segments == 0;
+        if stuck_stopping {
+            warn!(
+                "recover_stale_capture_gate: clearing stuck Stopping (state={app_state:?})"
+            );
+            crate::game_input::reset_toggle_capture();
+            if matches!(
+                app_state,
+                AppState::Transcribing | AppState::Processing | AppState::Injecting
+            ) {
+                if let Ok(mut controller) = self.controller.try_lock() {
+                    let _ = controller.recover_to_ready(app);
+                }
+            }
+        }
+
+        if orphan_toggle {
+            crate::game_input::reset_toggle_capture();
+        }
+        if dead_take {
+            if let Ok(mut controller) = self.controller.try_lock() {
+                controller.reset_ptt_active();
+            }
+            if let Ok(mut audio) = self.audio.lock() {
+                let _ = audio.begin_ptt_release();
+                audio.set_ptt_vad_segments_on_silence(false);
+            }
+        }
+        if (orphan_toggle || dead_take) && self.streaming_stt.is_active() {
+            if let Some(state) = app.try_state::<Arc<AppContext>>() {
+                self.streaming_stt.stop_after_drain(app, &state);
+            } else {
+                self.streaming_stt.stop();
+            }
+            self.sync_streaming_audio_tap();
+        } else if !ptt_flag_active
+            && !crate::game_input::toggle_capture_active()
+            && self.streaming_stt.is_active()
+        {
+            if let Some(state) = app.try_state::<Arc<AppContext>>() {
+                self.streaming_stt.stop_after_drain(app, &state);
+            } else {
+                self.streaming_stt.stop();
+            }
+            self.sync_streaming_audio_tap();
+        }
+
+        if app_state == AppState::Listening && !pipeline_busy {
+            if let Ok(mut controller) = self.controller.try_lock() {
+                let _ = controller.recover_stale_listening(app);
+                if controller.status().state == AppState::Listening {
+                    emit_listening_stopped(app);
+                    let _ = controller.recover_to_ready(app);
+                }
+            }
+        }
+    }
+
+    /// Hard reset when the UI is stuck in Listening with no live capture (hotkey escape hatch).
+    pub fn force_cancel_listening(&self, app: &AppHandle) {
+        self.recover_stale_capture_gate(app);
+        crate::game_input::overlay::router::on_listening_stopped(app);
     }
 
     fn defer_injection_without_abort(&self) -> bool {
@@ -252,7 +374,7 @@ impl AppContext {
             return;
         };
         tauri::async_runtime::spawn(async move {
-            crate::app::runtime::flush_focus_defer_buffer(&app, &ctx).await;
+            crate::app::runtime::flush_focus_defer_buffer(&app, &ctx, true).await;
         });
     }
 
@@ -338,9 +460,7 @@ impl AppContext {
         }
 
         crate::game_input::overlay::router::on_listening_stopped(app);
-        crate::game_input::reset_toggle_capture();
-        #[cfg(windows)]
-        crate::game_input::hotkey_win::reset_ptt_key_state();
+        self.reset_ptt_capture_session(Some(app));
 
         self.record_activity(
             Some(app),
@@ -550,6 +670,24 @@ impl AppContext {
         AudioCallbacksRestore { ctx: self }
     }
 
+    pub fn reset_ptt_capture_session(&self, app: Option<&AppHandle>) {
+        if let Ok(mut controller) = self.controller.try_lock() {
+            controller.reset_ptt_active();
+        }
+        crate::game_input::reset_ptt_hardware_latch();
+        if let Some(app) = app {
+            if let Ok(mut controller) = self.controller.try_lock() {
+                if controller.status().state == AppState::Listening
+                    && !controller.is_ptt_pipeline_busy()
+                {
+                    emit_listening_stopped(app);
+                    let _ = controller.recover_to_ready(app);
+                }
+            }
+            crate::game_input::overlay::router::on_listening_stopped(app);
+        }
+    }
+
     pub fn record_activity(
         &self,
         app: Option<&AppHandle>,
@@ -609,7 +747,9 @@ impl AppContext {
 
             let settings = controller.settings().clone();
             let backlogged = ctx.runtime.pending_count() > 0;
-            if !backlogged || !settings.should_reduce_prewarm_when_backlogged() {
+            if !settings.push_to_talk
+                && (!backlogged || !settings.should_reduce_prewarm_when_backlogged())
+            {
                 ctx.spawn_local_stt_load_in_background(&settings);
             }
             let ptt_streaming = settings.push_to_talk
@@ -618,9 +758,15 @@ impl AppContext {
             let stream_live = !controller.status().ptt_hold;
             let was_ready = controller.status().state == crate::app::state::AppState::Ready;
             let _ = controller.on_speech_started(&app_handle);
+            let session_id = ctx.dictation_session.current_id();
             drop(controller);
 
-            if was_ready && settings.recording_indicator {
+            if !settings.push_to_talk && crate::settings::should_use_streaming_stt(&settings) {
+                ctx.streaming_stt.try_start(&settings, session_id);
+                ctx.sync_streaming_audio_tap();
+            }
+
+            if was_ready && settings.recording_indicator && !settings.push_to_talk {
                 crate::game_input::overlay::router::show_recording_overlay(&app_handle);
             }
 
@@ -700,6 +846,68 @@ impl AppContext {
                     "activity.segment_no_api_key",
                     serde_json::json!({ "ms": segment.duration_ms }),
                 );
+                return;
+            }
+
+            if ctx.streaming_stt.is_active() {
+                let app_bg = app_handle.clone();
+                let ctx_bg = Arc::clone(&ctx);
+                let segment_bg = segment.clone();
+                let settings_bg = settings.clone();
+                std::thread::Builder::new()
+                    .name("streaming-segment-end".into())
+                    .spawn(move || {
+                        let produced =
+                            ctx_bg.streaming_stt.end_utterance_and_drain(&app_bg, &ctx_bg, 800);
+                        if produced {
+                            ctx_bg.recover_listening_if_continuous(&app_bg);
+                            ctx_bg.record_activity(
+                                Some(&app_bg),
+                                ActivityLevel::Info,
+                                "activity.vad.segment_ended",
+                                serde_json::json!({
+                                    "ms": segment_bg.duration_ms,
+                                    "streaming": true,
+                                }),
+                            );
+                            return;
+                        }
+                        if let Some(state) = app_bg.try_state::<Arc<AppContext>>() {
+                            ctx_bg.streaming_stt.stop_after_drain(&app_bg, &state);
+                        } else {
+                            ctx_bg.streaming_stt.stop();
+                        }
+                        ctx_bg.sync_streaming_audio_tap();
+                        ctx_bg.recover_listening_if_continuous(&app_bg);
+                        let segment_ms = segment_bg.duration_ms;
+                        match ctx_bg.runtime.enqueue_segment(
+                            app_bg.clone(),
+                            ctx_bg.controller.clone(),
+                            segment_bg,
+                            settings_bg,
+                        ) {
+                            crate::app::runtime::EnqueueResult::Ok { .. } => {
+                                ctx_bg.record_activity(
+                                    Some(&app_bg),
+                                    ActivityLevel::Info,
+                                    "activity.vad.segment_ended",
+                                    serde_json::json!({
+                                        "ms": segment_ms,
+                                        "streaming_fallback": true,
+                                    }),
+                                );
+                            }
+                            other => {
+                                ctx_bg.record_activity(
+                                    Some(&app_bg),
+                                    ActivityLevel::Warn,
+                                    "activity.segment_dropped_queue_full",
+                                    serde_json::json!({ "detail": format!("{other:?}") }),
+                                );
+                            }
+                        }
+                    })
+                    .ok();
                 return;
             }
 

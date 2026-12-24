@@ -1,18 +1,191 @@
 use crate::text::corrections::apply_corrections;
 use crate::text::dictionary::Dictionary;
 
+/// Placeholder tokens from Sherpa/Vosk BPE vocab that must not appear in user text.
+pub fn strip_stt_special_tokens(text: &str) -> String {
+    let mut result = text.to_string();
+    while let Some(start) = result.find("<redacted") {
+        let Some(rel_end) = result[start..].find('>') else {
+            break;
+        };
+        let end = start + rel_end + 1;
+        result.replace_range(start..end, " ");
+    }
+    for token in [
+        "<unk>",
+        "<UNK>",
+        "[unk]",
+        "[UNK]",
+        "[CLS]",
+        "[SEP]",
+        "[PAD]",
+        "[MASK]",
+        "<s>",
+        "</s>",
+        "<blank>",
+        "<sil>",
+        "▁", // sentencepiece-style space marker sometimes leaked
+    ] {
+        result = result.replace(token, " ");
+    }
+    // Clean leaked BERT/WordPiece continuation markers (e.g. from Silero TE):
+    // standalone `##.` / `##,` / `##` and word-leading `##token`.
+    let cleaned_tokens: Vec<String> = result
+        .split_whitespace()
+        .filter_map(|word| {
+            if let Some(rest) = word.strip_prefix("##") {
+                let trimmed =
+                    rest.trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | '!' | '?'));
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(rest.to_string())
+                }
+            } else {
+                Some(word.to_string())
+            }
+        })
+        .collect();
+    cleaned_tokens.join(" ")
+}
+
 /// Lightweight text cleanup without LLM involvement.
 ///
 /// Remove known Whisper artifacts before any text-processing mode runs.
 pub fn clean_raw_transcription(text: &str) -> String {
-    let text = strip_whisper_hallucinations(text.trim());
+    let text = strip_stt_special_tokens(text.trim());
+    let text = strip_whisper_hallucinations(&text);
     if is_whisper_hallucination_only(&text) || is_whisper_prompt_echo(&text) {
         return String::new();
     }
     text.split("\n\n")
         .map(collapse_speech_stutters)
+        .map(|block| cleanup_chunk_punctuation_and_stutters(&block))
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// Clean chunk-boundary punctuation glitches and obvious partial-word stutters
+/// without removing intentional mid-sentence/trailing pause ellipses (`...`).
+pub fn cleanup_chunk_punctuation_and_stutters(text: &str) -> String {
+    let mut s = text.trim().to_string();
+    // 1. Strip leading ellipsis/dots at paragraph start (`... Слово` -> `Слово`).
+    while let Some(rest) = s
+        .strip_prefix("...")
+        .or_else(|| s.strip_prefix(".."))
+        .or_else(|| s.strip_prefix('…'))
+    {
+        s = rest.trim_start().to_string();
+    }
+    // 2. Collapse double punctuation across chunk seams (`. ...` -> `.`).
+    while s.contains(". ...") {
+        s = s.replace(". ...", ".");
+    }
+    while s.contains(". …") {
+        s = s.replace(". …", ".");
+    }
+    // 3. Collapse stray double dots `..` (not `...`) into a single period `.`.
+    let chars: Vec<char> = s.chars().collect();
+    let mut normalized = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '.' {
+            let start = i;
+            while i < chars.len() && chars[i] == '.' {
+                i += 1;
+            }
+            let count = i - start;
+            if count == 2 {
+                normalized.push('.');
+            } else {
+                for _ in 0..count {
+                    normalized.push('.');
+                }
+            }
+        } else if chars[i] == '«'
+            && i > 0
+            && chars[i - 1].is_alphanumeric()
+        {
+            normalized.push(' ');
+            normalized.push('«');
+            i += 1;
+        } else {
+            normalized.push(chars[i]);
+            i += 1;
+        }
+    }
+    // 4. Collapse partial-word stutters:
+    //    - `<word> <word without 1st char>` (e.g. `сотрудники отрудники` -> `сотрудники`)
+    //    - `<non-preposition 1-letter> <word starting with it>` (e.g. `П профессий` -> `профессий`)
+    let words: Vec<&str> = normalized.split_whitespace().collect();
+    let mut out: Vec<String> = Vec::with_capacity(words.len());
+    let mut idx = 0;
+    while idx < words.len() {
+        if idx + 1 < words.len() {
+            let cur = words[idx];
+            let next = words[idx + 1];
+            let cur_clean = cur.trim_matches(|c: char| !c.is_alphabetic());
+            let next_clean = next.trim_matches(|c: char| !c.is_alphabetic());
+            let cur_chars: Vec<char> = cur_clean.chars().collect();
+            let next_chars: Vec<char> = next_clean.chars().collect();
+
+            let is_non_preposition_single_letter = cur_chars.len() == 1
+                && next_chars.len() >= 3
+                && cur_chars[0].to_lowercase().eq(next_chars[0].to_lowercase())
+                && !matches!(
+                    cur_chars[0].to_lowercase().next(),
+                    Some('в' | 'с' | 'к' | 'о' | 'у' | 'и' | 'а' | 'я' | 'a' | 'i')
+                );
+
+            if is_non_preposition_single_letter {
+                idx += 1;
+                continue;
+            }
+
+            if cur_chars.len() >= 4 && next_chars.len() == cur_chars.len() - 1 {
+                let tail_matches = cur_chars[1..]
+                    .iter()
+                    .zip(next_chars.iter())
+                    .all(|(a, b)| a.to_lowercase().eq(b.to_lowercase()));
+                if tail_matches {
+                    let trailing_punct: String = next
+                        .chars()
+                        .rev()
+                        .take_while(|c| !c.is_alphanumeric())
+                        .collect::<String>()
+                        .chars()
+                        .rev()
+                        .collect();
+                    if !trailing_punct.is_empty() && !cur.ends_with(&trailing_punct) {
+                        out.push(format!("{cur}{trailing_punct}"));
+                    } else {
+                        out.push(cur.to_string());
+                    }
+                    idx += 2;
+                    continue;
+                }
+            }
+        }
+        out.push(words[idx].to_string());
+        idx += 1;
+    }
+    // 5. Capitalize the first letter of a word following a single sentence-ending period
+    //    (e.g. `4 700. теперь` -> `4 700. Теперь`), leaving `...` and abbreviations alone.
+    for i in 1..out.len() {
+        let prev = out[i - 1].as_str();
+        let prev_is_sentence_dot = prev.ends_with('.')
+            && !prev.ends_with("..")
+            && prev.trim_end_matches('.').chars().count() >= 2;
+        if prev_is_sentence_dot {
+            let mut chars = out[i].chars();
+            if let Some(first) = chars.next() {
+                if first.is_lowercase() {
+                    out[i] = format!("{}{}", first.to_uppercase(), chars.as_str());
+                }
+            }
+        }
+    }
+    out.join(" ")
 }
 
 /// Drop transcriptions that mostly repeat the Whisper `initial_prompt` (common on silence).
@@ -971,6 +1144,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn strip_stt_special_tokens_removes_unk_and_wordpiece_markers() {
+        assert_eq!(
+            strip_stt_special_tokens("просто в [UNK] вы пишем"),
+            "просто в вы пишем"
+        );
+        assert_eq!(
+            strip_stt_special_tokens("по желанию. ##. можно самому написать"),
+            "по желанию. можно самому написать"
+        );
+        assert_eq!(
+            strip_stt_special_tokens("бренд lo. ##. etrinity"),
+            "бренд lo. etrinity"
+        );
+        assert_eq!(strip_stt_special_tokens("foo ##bar #tag"), "foo bar #tag");
+    }
+
+    #[test]
+    fn cleanup_chunk_punctuation_and_stutters_fixes_real_samples() {
+        assert_eq!(
+            cleanup_chunk_punctuation_and_stutters("... Влияет на это климат."),
+            "Влияет на это климат."
+        );
+        assert_eq!(
+            cleanup_chunk_punctuation_and_stutters("поручил. ... Разбирать почту."),
+            "поручил. Разбирать почту."
+        );
+        assert_eq!(
+            cleanup_chunk_punctuation_and_stutters("Агент делает.."),
+            "Агент делает."
+        );
+        assert_eq!(
+            cleanup_chunk_punctuation_and_stutters("по списку... П профессий."),
+            "по списку... профессий."
+        );
+        assert_eq!(
+            cleanup_chunk_punctuation_and_stutters("идут сотрудники отрудники, которые"),
+            "идут сотрудники, которые"
+        );
+        // Preserve valid single-letter Russian prepositions & intentional `...`.
+        assert_eq!(
+            cleanup_chunk_punctuation_and_stutters("в выборе с собой..."),
+            "в выборе с собой..."
+        );
+        assert_eq!(
+            cleanup_chunk_punctuation_and_stutters("написана«полная занятость»"),
+            "написана «полная занятость»"
+        );
+        assert_eq!(
+            cleanup_chunk_punctuation_and_stutters("до 20 000. и тут. 4 700. теперь."),
+            "до 20 000. И тут. 4 700. Теперь."
+        );
+    }
+
+    #[test]
     fn spoken_punctuation_is_replaced() {
         let text = normalize_transcription("привет запятая как дела вопросительный знак", false, true);
         assert_eq!(text, "привет, как дела?");
@@ -980,6 +1207,15 @@ mod tests {
     fn cleanup_collapses_whitespace_and_capitalizes() {
         let text = normalize_transcription("  hello   world  ", true, false);
         assert_eq!(text, "Hello world");
+    }
+
+    #[test]
+    fn strips_vosk_redacted_placeholders() {
+        let raw = "он ответил [UNK] «скучно» и у [UNK] «гори в аду!»";
+        assert_eq!(
+            clean_raw_transcription(raw),
+            "он ответил «скучно» и у «гори в аду!»"
+        );
     }
 
     #[test]

@@ -100,7 +100,9 @@ import {
   updateLlmDownloadUi,
   updateSileroTeDownloadUi,
   updateWhisperDownloadUi,
+  syncLlmMoeFieldUi,
 } from "./components/settings";
+import { updateLlmModelPickerUi } from "./components/llm-model-picker";
 import {
   bindStandardOnboardingBanner,
   renderStandardOnboardingBanner,
@@ -405,16 +407,22 @@ function syncTextModeUi(form: HTMLFormElement): void {
   const mode = select.value as TextProcessingMode;
   hint.textContent = t(textModeHintKey(mode));
 
-  const aiAvailable = isAiRewriteAvailable(form);
   const pttEnabled =
     form.querySelector<HTMLInputElement>('input[name="push_to_talk"]')?.checked ?? true;
   select.querySelectorAll("option").forEach((option) => {
     const optionMode = option.value as TextProcessingMode;
     if (AI_TEXT_MODES.has(optionMode)) {
-      option.disabled = !aiAvailable || !pttEnabled;
+      option.disabled = !pttEnabled;
     }
   });
 
+  const isAiMode = AI_TEXT_MODES.has(mode);
+  form.querySelectorAll<HTMLElement>("[data-ai-rewrite-section]").forEach((element) => {
+    element.hidden = !isAiMode;
+  });
+
+  syncTextRewriteProviderUi(form);
+  syncOpenAiApiKeyUi(form);
   syncAiSkillUi(form, mode);
 }
 
@@ -454,7 +462,7 @@ function syncAiSkillUi(form: HTMLFormElement, mode?: TextProcessingMode): void {
   const hasSkillSelected = Boolean(skillSelect?.value);
 
   if (field) {
-    field.hidden = !enabled;
+    field.hidden = textMode !== "custom_skill";
   }
   if (skillSelect) {
     skillSelect.disabled = !enabled;
@@ -502,24 +510,46 @@ function syncWhisperBeamUi(form: HTMLFormElement): void {
 }
 
 function syncTextRewriteProviderUi(form: HTMLFormElement): void {
+  const mode =
+    (form.querySelector<HTMLSelectElement>('select[name="text_processing_mode"]')
+      ?.value as TextProcessingMode | undefined) ?? "basic";
   const provider =
     form.querySelector<HTMLSelectElement>('select[name="text_rewrite_provider"]')
       ?.value ?? "openai";
+  const isAiMode = AI_TEXT_MODES.has(mode);
   form.querySelectorAll<HTMLElement>("[data-local-llm-panel]").forEach((element) => {
-    element.hidden = provider !== "local";
+    element.hidden = !(isAiMode && provider === "local");
   });
+  form.querySelectorAll<HTMLElement>("[data-openai-rewrite-model-panel]").forEach((element) => {
+    element.hidden = !(isAiMode && provider === "openai");
+  });
+}
+
+function syncLlmModelUi(form: HTMLFormElement): void {
+  updateLlmModelPickerUi(form, getState().llmModels);
+  const diagnostics = getState().diagnostics;
+  syncLlmMoeFieldUi(
+    form,
+    getState().llmModels,
+    diagnostics?.local_llm_gpu_compiled ?? false,
+    diagnostics?.local_llm_compiled ?? false,
+  );
 }
 
 function syncOpenAiApiKeyUi(form: HTMLFormElement): void {
   const transcriptionProvider =
     form.querySelector<HTMLSelectElement>('select[name="transcription_provider"]')
       ?.value ?? "local";
+  const textMode =
+    (form.querySelector<HTMLSelectElement>('select[name="text_processing_mode"]')
+      ?.value as TextProcessingMode | undefined) ?? "basic";
   const textRewriteProvider =
     (form.querySelector<HTMLSelectElement>('select[name="text_rewrite_provider"]')
       ?.value ?? "openai") as import("./api").TextRewriteProvider;
+  const rewriteUsesOpenAi = AI_TEXT_MODES.has(textMode) && textRewriteProvider === "openai";
   const needsKey = needsOpenAiApiKeyForProviders(
     transcriptionProvider,
-    textRewriteProvider,
+    rewriteUsesOpenAi ? "openai" : "local",
     getState().hasApiKey,
   );
 
@@ -531,14 +561,29 @@ function syncOpenAiApiKeyUi(form: HTMLFormElement): void {
   });
 }
 
+function syncAudioPreprocessUi(form: HTMLFormElement): void {
+  const enabled =
+    form.querySelector<HTMLInputElement>('input[name="audio_preprocess_enabled"]')
+      ?.checked ?? false;
+  form.querySelectorAll<HTMLElement>("[data-noise-reduction-field]").forEach((element) => {
+    element.hidden = !enabled;
+  });
+  const nrInput = form.querySelector<HTMLInputElement>('input[name="audio_noise_reduction_enabled"]');
+  if (nrInput) {
+    nrInput.disabled = !enabled;
+  }
+}
+
 function syncDependentSettingsUi(form: HTMLFormElement): void {
   syncCaptureModeUi(form);
   syncLoopbackCaptureUi(form);
   syncEnterPhraseUi(form);
+  syncAudioPreprocessUi(form);
   syncWeakPcOptionsUi(form);
   syncTranscriptionProviderUi(form);
   syncTextRewriteProviderUi(form);
   syncOpenAiApiKeyUi(form);
+  syncLlmModelUi(form);
   syncTextModeUi(form);
 }
 
@@ -994,6 +1039,7 @@ function bindEvents(): void {
   });
 
   const onSettingsChange = (): void => {
+    syncLlmModelUi(form);
     schedulePersistSettings();
   };
 
@@ -1144,12 +1190,10 @@ function bindEvents(): void {
   form.querySelector<HTMLInputElement>('input[name="audio_preprocess_enabled"]')?.addEventListener("change", (event) => {
     const enabled = (event.target as HTMLInputElement).checked;
     const noiseInput = form.querySelector<HTMLInputElement>('input[name="audio_noise_reduction_enabled"]');
-    if (noiseInput) {
-      noiseInput.disabled = !enabled;
-      if (!enabled) {
-        noiseInput.checked = false;
-      }
+    if (noiseInput && !enabled) {
+      noiseInput.checked = false;
     }
+    syncAudioPreprocessUi(form);
   });
 
 
@@ -1263,7 +1307,7 @@ function bindEvents(): void {
 
   form
     .querySelectorAll<HTMLSelectElement | HTMLInputElement>(
-      "select, input[type='checkbox'], input[type='number'], input[type='range'][data-ms-slider], input[type='range'][data-idle-unload-slider], input[type='range'][data-weak-pc-slider]",
+      "select, input[type='checkbox'], input[type='number'], input[type='range'][data-ms-slider], input[type='range'][data-idle-unload-slider], input[type='range'][data-weak-pc-slider], input[type='range'][data-llm-moe-slider]",
     )
     .forEach((element) => {
       element.addEventListener("change", () => {
@@ -1407,6 +1451,7 @@ function bindEvents(): void {
           element instanceof HTMLSelectElement &&
           element.name === "local_llm_model"
         ) {
+          syncLlmModelUi(form);
           syncTextModeUi(form);
           const current = getState().settings;
           if (current) {
@@ -1697,6 +1742,15 @@ async function bootstrap(): Promise<void> {
   await subscribe<import("./api").LlmModelDownloadProgress>(
     EVENTS.llmModelDownloadProgress,
     (progress) => {
+      if (progress.percent !== null && progress.percent >= 100) {
+        if (isHomemakerMode(getState().settings)) {
+          patchState({ llmModelDownload: null });
+        } else {
+          patchState({ llmModelDownload: null });
+          updateLlmDownloadUi(null);
+        }
+        return;
+      }
       if (isHomemakerMode(getState().settings)) {
         patchState({ llmModelDownload: progress });
         return;
