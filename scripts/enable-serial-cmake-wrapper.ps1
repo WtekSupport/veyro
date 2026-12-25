@@ -1,5 +1,6 @@
-# Prepends a native cmake.exe shim that forces serial MSBuild (/m:1) for `cmake --build`.
+# Prepends a native cmake.exe shim that forces serial MSBuild (/m:1) for Visual Studio `cmake --build`.
 # llama.cpp's vulkan-shaders-gen ExternalProject races under parallel MSBuild.
+# Ninja generators (e.g. opusic-sys) must NOT receive MSBuild flags like `/m:1`.
 # On Windows, Rust's std::process::Command::new("cmake") finds cmake.exe directly and skips cmake.bat,
 # so compiling a tiny cmake.exe wrapper ensures the shim actually intercepts cmake-rs.
 
@@ -14,8 +15,9 @@ function Enable-SerialCmakeWrapper {
         New-Item -ItemType Directory -Force -Path $wrapperDir | Out-Null
     }
 
-    $realCmake = Join-Path $RepoRoot ".tools\cmake\bin\cmake.exe"
     $shimExe = Join-Path $wrapperDir "cmake.exe"
+    $shimVersionFile = Join-Path $wrapperDir "shim-version.txt"
+    $shimVersion = "2"
 
     # Remove legacy cmake.bat if present so there is no ambiguity.
     $legacyBat = Join-Path $wrapperDir "cmake.bat"
@@ -23,7 +25,11 @@ function Enable-SerialCmakeWrapper {
         Remove-Item -LiteralPath $legacyBat -Force -ErrorAction SilentlyContinue
     }
 
-    if (-not (Test-Path -LiteralPath $shimExe)) {
+    $needsCompile = (-not (Test-Path -LiteralPath $shimExe)) -or
+        (-not (Test-Path -LiteralPath $shimVersionFile)) -or
+        ((Get-Content -LiteralPath $shimVersionFile -ErrorAction SilentlyContinue | Out-String).Trim() -ne $shimVersion)
+
+    if ($needsCompile) {
         $csharp = @'
 using System;
 using System.Collections.Generic;
@@ -96,6 +102,38 @@ internal static class CmakeSerialShim
         return null;
     }
 
+    private static bool IsVisualStudioBuild(string[] args)
+    {
+        for (int i = 0; i < args.Length - 1; i++)
+        {
+            if (string.Equals(args[i], "--build", StringComparison.OrdinalIgnoreCase))
+            {
+                string buildDir = args[i + 1];
+                string cachePath = Path.Combine(buildDir, "CMakeCache.txt");
+                if (!File.Exists(cachePath))
+                {
+                    return buildDir.IndexOf("llama-cpp-sys", StringComparison.OrdinalIgnoreCase) >= 0;
+                }
+                try
+                {
+                    foreach (string line in File.ReadLines(cachePath))
+                    {
+                        if (line.StartsWith("CMAKE_GENERATOR:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return line.IndexOf("Visual Studio", StringComparison.OrdinalIgnoreCase) >= 0;
+                        }
+                    }
+                }
+                catch
+                {
+                    return false;
+                }
+                return false;
+            }
+        }
+        return false;
+    }
+
     private static int Main(string[] args)
     {
         string realCmake = FindRealCmake();
@@ -118,16 +156,17 @@ internal static class CmakeSerialShim
         List<string> finalArgs = new List<string>(args.Length + 6);
         if (isBuild)
         {
+            bool isVs = IsVisualStudioBuild(args);
             bool hasMsbuildSerial = false;
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i];
-                if (string.Equals(a, "--parallel", StringComparison.OrdinalIgnoreCase) || string.Equals(a, "-j", StringComparison.OrdinalIgnoreCase))
+                if (isVs && (string.Equals(a, "--parallel", StringComparison.OrdinalIgnoreCase) || string.Equals(a, "-j", StringComparison.OrdinalIgnoreCase)))
                 {
                     if (i + 1 < args.Length && !args[i + 1].StartsWith("-")) i++;
                     continue;
                 }
-                if (a.StartsWith("--parallel=", StringComparison.OrdinalIgnoreCase))
+                if (isVs && a.StartsWith("--parallel=", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
@@ -138,13 +177,16 @@ internal static class CmakeSerialShim
                 }
                 finalArgs.Add(a);
             }
-            finalArgs.Add("--parallel");
-            finalArgs.Add("1");
-            if (!hasMsbuildSerial)
+            if (isVs)
             {
-                finalArgs.Add("--");
-                finalArgs.Add("/m:1");
-                finalArgs.Add("/p:BuildInParallel=false");
+                finalArgs.Add("--parallel");
+                finalArgs.Add("1");
+                if (!hasMsbuildSerial)
+                {
+                    finalArgs.Add("--");
+                    finalArgs.Add("/m:1");
+                    finalArgs.Add("/p:BuildInParallel=false");
+                }
             }
         }
         else
@@ -159,7 +201,7 @@ internal static class CmakeSerialShim
             UseShellExecute = false,
             CreateNoWindow = false,
         };
-        if (isBuild)
+        if (isBuild && IsVisualStudioBuild(args))
         {
             psi.EnvironmentVariables["CMAKE_BUILD_PARALLEL_LEVEL"] = "1";
         }
@@ -171,7 +213,11 @@ internal static class CmakeSerialShim
     }
 }
 '@
+        if (Test-Path -LiteralPath $shimExe) {
+            Remove-Item -LiteralPath $shimExe -Force -ErrorAction SilentlyContinue
+        }
         Add-Type -TypeDefinition $csharp -Language CSharp -OutputAssembly $shimExe -OutputType ConsoleApplication
+        Set-Content -LiteralPath $shimVersionFile -Value $shimVersion -Encoding ASCII
     }
 
     # Always move wrapperDir to the very front of PATH so it wins over .tools\cmake\bin\cmake.exe.

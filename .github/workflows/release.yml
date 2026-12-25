@@ -1,13 +1,10 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.11.2)"
+        description: "Release tag (e.g. v1.11.2) — NOTE: builds cloud-only CI bundles without local ML DLLs"
         required: true
         type: string
 
